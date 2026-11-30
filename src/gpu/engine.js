@@ -30,7 +30,17 @@ export async function createGPUEngine(canvas, opts = {}) {
   try {
     adapter = await navigator.gpu.requestAdapter();
     if (!adapter) return null;
-    device = await adapter.requestDevice();
+    // The compute bind group binds 9 storage buffers (bindings 1–9; binding 9
+    // is read-only storage, which still counts). WebGPU's guaranteed default
+    // maxStorageBuffersPerShaderStage is only 8, so we MUST request a higher
+    // limit or the bind group layout is invalid. Fall back to CPU if the
+    // adapter genuinely can't provide it.
+    const NEED_STORAGE = 9;
+    const haveStorage = adapter.limits?.maxStorageBuffersPerShaderStage ?? 8;
+    if (haveStorage < NEED_STORAGE) return null;
+    device = await adapter.requestDevice({
+      requiredLimits: { maxStorageBuffersPerShaderStage: NEED_STORAGE },
+    });
     if (!device) return null;
   } catch {
     return null;

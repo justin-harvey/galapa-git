@@ -81,12 +81,12 @@ fn randU(s : ptr<function, u32>) -> u32 {
 fn randF(s : ptr<function, u32>) -> f32 {
   return f32(randU(s)) / 4294967296.0;
 }
-fn gaussR(s : ptr<function, u32>, mean : f32, std : f32) -> f32 {
+fn gaussR(s : ptr<function, u32>, mean : f32, sd : f32) -> f32 {
   var u = randF(s);
   let v = randF(s);
   if (u < 1e-7) { u = 1e-7; }
   let r = sqrt(-2.0 * log(u));
-  return mean + std * r * cos(6.28318530718 * v);
+  return mean + sd * r * cos(6.28318530718 * v);
 }
 
 fn sigmoid(x : f32) -> f32 { return 1.0 / (1.0 + exp(-x)); }

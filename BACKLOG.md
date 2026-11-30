@@ -90,6 +90,33 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
     random; `Publish champion` / `Seed from champions` UI buttons. Continuous
     per-tick migration (M4) remains the commented seam in `sideTasks`.
 
+- **Champion hall of fame — genomes preserved (DONE 2026-11-30).** Champions
+  are no longer anonymous blobs in the trickle pool; each is preserved as a
+  durable, reproducible record with the observables selection revealed about it.
+  - **Rich record** (`checkpoint.js championRecord(world, islandId)`): the full
+    serialized genome PLUS `tick/lineage/energy/age/roi/lineage_size/
+    dominant_share/params/hue/mutation_rate/seed/cfg`. All read off the energy
+    economy — it DESCRIBES the winner, it does not re-score it, so the model
+    stays intrinsic. `championGenome` kept (returns the bare genome) for
+    back-compat with the migrant pool.
+  - **Durable Supabase table** (`supabase/schema.sql` `champions` + anon
+    RLS/grants + `champion_leaderboard` view): permanent, ranked record (the
+    migrant pool stays a transient trickle). `store.saveChampion` /
+    `store.topChampions` (ranked by revealed `roi` desc) — the simple,
+    model-faithful version of the M4 "rank the pool" job: order by an observable,
+    no edge function, no imposed fitness. **Needs the user to re-run
+    `schema.sql`** to create the table.
+  - **Offline hall of fame** (`main.js`): worker posts a `champion` record on
+    every preserve; main thread keeps the top `HOF_MAX=24` by ROI in
+    localStorage (`championHallOfFame`, deduped by island:tick:lineage) and hands
+    them to the worker on init as `localChampions`. So champions survive a
+    reload/reset and reseed a fresh dish **with no backend at all**.
+  - **Unified seed pool** (`worker.js seedPool`): fresh-dish seeding + the
+    `Seed from champions` button now pull strongest-first — ranked Supabase
+    champions → migrant trickle → offline hall of fame. `preserveChampion`
+    writes all three sinks best-effort (Supabase errors never throw out).
+  - NOT wired for the GPU engine (same gap as checkpoint/publish; buttons log).
+
 ## Verified
 
 - All modules parse (`node --check`).
@@ -112,6 +139,16 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
   unbiased: champions and random founders start with the same `startEnergy`
   bootstrap (the one unavoidable ex-nihilo gift); giving champions MORE would be
   exactly the experimenter subsidy the energy-only model rejects. No softening.
+- **Champion hall of fame**: headless-verified. `championRecord` carries full
+  provenance + genome, JSON round-trips (Supabase/localStorage shape),
+  `championGenome` still returns a bare genome; a fresh dish seeded from a
+  preserved champion genome survives and climbs (ROI ~4× by t1500). Hall-of-fame
+  merge verified: dedups by island:tick:lineage, sorts by ROI desc, trims to 24,
+  ignores records without a genome. NOT browser/Supabase-verified: left for the
+  user — re-run `schema.sql` (now also creates `champions` +
+  `champion_leaderboard`), then watch the status line show "hall of fame N ·
+  best ROI …" as champions preserve; `Seed from champions` should pull the
+  ranked set.
 - **Dashboard + loop NOT verified in a real browser / against live Supabase**
   (no browser + no creds in build env). Left for the user: re-run `schema.sql`
   (adds the metric columns + `island_summary` view), open the sim to let it
@@ -183,12 +220,16 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
      mulberry32 stream. Same distributions, different exact sequence ⇒ GPU runs
      are NOT bit-identical to CPU runs.
   Both are intrinsic to parallel execution and are commented in `sim.wgsl.js`.
-- **NOT verified** — no browser, no GPU, no WGSL validator in the build env.
-  All JS parses + the ES module graph imports clean (`node --check` + dynamic
-  import). WGSL is hand-reviewed only. **Likely needs real-browser debugging.**
-  User must open `?engine=gpu` on a WebGPU device and confirm: particles live,
-  births/deaths nonzero, field + glow render, Export genomes downloads a dump,
-  and the default (no flag) still runs the untouched CPU engine.
+- **VERIFIED on real GPU hardware (2026-11-30).** Ran headless against a real
+  Intel Iris Xe (gen-12lp) via Playwright-driven Chromium with WebGPU/Vulkan
+  enabled (harness `verify-gpu.mjs`). After the two fixes below the GPU engine
+  runs correctly: population grows 300→2500, births 3401 / deaths 1201, ROI
+  ~4.3×, lineages consolidate 300→21 with a ~60% dominant — the SAME qualitative
+  dynamics as the CPU reference (which in the same run sat at ROI ~6×, pop 2500).
+  Export downloads 2500 correctly-shaped genomes; `?engine=gpu` shows "WebGPU
+  compute (intel)"; the default (no flag) still runs the untouched CPU engine.
+  Zero WebGPU validation errors in the console. Two bugs were found that only
+  surface on a device (see the fixed-bugs section below).
 - **Known risk:** all 6 compute passes share ONE compute pass encoder and rely
   on WebGPU's automatic inter-dispatch memory barriers. If an implementation
   doesn't honor that for these storage-buffer hazards, split into separate
@@ -199,42 +240,41 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
   B is that raising `hidden`/`maxPop` now costs GPU time, not main-thread JS —
   tune upward once verified.
 
-## GPU engine — why it doesn't run yet (DIAGNOSED 2026-11-30)
+## GPU engine — bugs found + FIXED on-device (2026-11-30)
 
-Root cause found by code read (no browser needed to see it):
+Two device-only bugs blocked the GPU path; both are now fixed and the engine is
+verified (see M6 above). The "known risk" of sharing one `beginComputePass()`
+was NOT the problem — Dawn auto-synchronizes consecutive dispatches; the field
+double-buffering and atomic free-list birth logic are correct. Don't split it.
 
-- **The compute bind group layout declares 9 storage buffers**
-  (`src/gpu/engine.js:81-87`): bindings 1-8 are read_write storage
-  (`state, genes, hiddenS, field, fieldTmp, fdelta, freeList, counters`) and
-  binding 9 is read-only storage (`sources`). **Read-only storage still counts.**
-  WebGPU's default `maxStorageBuffersPerShaderStage` is **8**, and
-  `requestDevice()` is called with **no `requiredLimits`** (`engine.js:33`), so
-  the device gets the spec default regardless of adapter capability. Creating a
-  9-storage-buffer layout throws a validation error on a standard config.
-- **It fails hard instead of falling back.** The `try/catch` only wraps
-  `requestAdapter`/`requestDevice` (`engine.js:30-37`); the layout/pipeline setup
-  runs outside it. So `createGPUEngine` *rejects* rather than returning `null`,
-  the `await` in `main.js:242` throws, and the `if (!engine)` CPU fallback
-  (`main.js:247`) never runs. Symptom: `?engine=gpu` → black canvas, status stuck
-  at `render booting…`, uncaught WebGPU validation error naming
-  `maxStorageBuffersPerShaderStage` in the console. **That console line is the
-  confirmation — check it first.** (If recent Chrome has raised the default and
-  there's no such error, the per-stage limit isn't the problem and we chase the
-  next thing — but Firefox/Safari/ANGLE/most integrated GPUs still enforce 8.)
-- **NOT the bug:** the "known risk" of all 6 passes sharing one
-  `beginComputePass()`. WebGPU auto-synchronizes between consecutive
-  `dispatchWorkgroups` in a compute pass. Field double-buffering and the atomic
-  free-list birth logic are correct. Don't split the pass — it won't help.
+1. **WGSL reserved keyword (`sim.wgsl.js`).** `gaussR`'s parameter was named
+   `std`, which is a reserved keyword in WGSL → `CreateShaderModule` failed to
+   parse (`error: 'std' is a reserved keyword`), so every compute pipeline was
+   invalid. Renamed `std` → `sd`. (A WGSL validator would have caught this; the
+   build env had none, so it only showed on a real device.)
+2. **Storage-buffer limit (`engine.js`).** The compute bind group declares 9
+   storage buffers (bindings 1-8 read_write + binding 9 `sources` read-only —
+   read-only storage still counts), but WebGPU's guaranteed default
+   `maxStorageBuffersPerShaderStage` is **8** and `requestDevice()` passed no
+   `requiredLimits`, so the layout was invalid. Fix: pre-check
+   `adapter.limits.maxStorageBuffersPerShaderStage >= 9` (fall back to CPU if
+   not) and request the device with `requiredLimits:
+   { maxStorageBuffersPerShaderStage: 9 }`. The Intel Xe here supports 10.
 
-**Fix (two parts, do both):**
-1. *Portable fix* — drop to 8 storage buffers by moving `sources` out of a
-   storage buffer and into the `Params` uniform as a fixed `array<vec4f, N>`
-   (numSources is tiny). Works on every WebGPU device, no `requiredLimits`.
-   (Alternative: request `requiredLimits: { maxStorageBuffersPerShaderStage: 10 }`
-   clamped to `adapter.limits.…`, but that depends on adapter support.)
-2. *Robustness* — move all setup inside the `try/catch` so any failure returns
-   `null` and cleanly falls back to CPU; the page can never hard-crash on the GPU
-   path again.
+**Still-open robustness polish (optional):** only `requestAdapter`/
+`requestDevice` sit inside the `try/catch`; the layout/pipeline/shader setup runs
+outside it. Bug #1 proved this hard-crashes the page instead of falling back to
+CPU (a shader-compile failure throws past the `if (!engine)` guard in
+`main.js`). Wrap all of `createGPUEngine`'s setup in the try so ANY GPU setup
+failure returns `null` and cleanly degrades. (Lower priority now that it runs.)
+
+**Reproducing the verification:** `verify-gpu.mjs` (committed as a manual tool,
+NOT a standing dep — playwright-core is installed ad hoc, never in the manifest).
+`python3 -m http.server 8777` from the repo root, then
+`npm i -D playwright-core` in a scratch dir with a WebGPU-capable Chromium
+(`$CHROME_BIN` or a Playwright cache), then `node verify-gpu.mjs`. Linux headless
+needs `--enable-unsafe-webgpu --enable-features=Vulkan --enable-unsafe-swiftshader`
+(swiftshader = software fallback if no GPU is reachable).
 
 ## Visual + motion realism pass (2026-11-30)
 
