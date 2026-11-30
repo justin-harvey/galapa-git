@@ -11,5 +11,5 @@
 //   2. The constants below.
 //
 // Leave both empty to run with persistence disabled (the sim still works).
-export const SUPABASE_URL = "";
-export const SUPABASE_ANON_KEY = "";
+export const SUPABASE_URL = "https://cgttggypfzmravfjpwoo.supabase.co";
+export const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNndHRnZ3lwZnptcmF2Zmpwd29vIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNTU5NzYsImV4cCI6MjExMTYzMTk3Nn0.Drui45eMZ5RURFna4c_QFe8eGelZfr7U9EUcDhwl9ys";
