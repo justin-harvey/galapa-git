@@ -139,7 +139,52 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
   entries (e.g. prune to the best-ROI champions) so the pool doesn't grow
   unbounded and seeding pulls genuinely strong genomes.
 
-## M6 (partial) — WebGPU rendering + genome export (DONE this pass)
+## M6 (Track B) — GPU compute engine (DONE this pass, UNVERIFIED on real GPU)
+
+- **The whole sim on the GPU**, opt-in via `?engine=gpu` (or
+  `localStorage ENGINE=gpu`). New `src/gpu/` module: `sim.wgsl.js` (6 compute
+  passes), `render.wgsl.js` (reads sim buffers directly — no CPU readback on the
+  hot path), `engine.js` (device/buffers/pipelines/loop + CPU-side source drift
+  + periodic metrics readback + genome export via buffer readback). `main.js`
+  now branches CPU-vs-GPU up front; the CPU Worker path is byte-for-byte the old
+  behavior and is the reference model. If WebGPU is absent, GPU mode falls back
+  to the CPU engine.
+- **Design.** Fixed-capacity slot pool (= `maxPop`); dead slots reclaimed via a
+  free list REBUILT each tick (every `alive==0` slot is free), births pop from
+  it atomically, empty list = the `maxPop` cap. Deaths free capacity next tick
+  (matches CPU). Per tick: resetCounters → rebuildFree → fieldUpdate(→fieldTmp)
+  → clearDelta → stepParticles(sense fieldTmp, RNN forward, act, cost, split,
+  die; field writes accumulate into an atomic i32 fixed-point delta) →
+  applyDelta(field = fieldTmp + delta/scale). Genome weights packed per slot in
+  one `genes` f32 buffer; dynamic state in a 64-byte `Particle` struct; hidden
+  state in its own buffer. Sources drift on the CPU (3 of them) and upload each
+  step; seasons/splash passed in the uniform.
+- **TWO DELIBERATE, DOCUMENTED model deltas vs the CPU reference (NOT softening):**
+  1. **Simultaneous field update** — all particles sense the same start-of-tick
+     field snapshot; drains/writes accumulate and apply together (CPU is
+     sequential: A drains before B senses). A legitimate simultaneous-update
+     variant of the same energy-only model.
+  2. **Per-particle counter-based RNG** (PCG) instead of one shared ordered
+     mulberry32 stream. Same distributions, different exact sequence ⇒ GPU runs
+     are NOT bit-identical to CPU runs.
+  Both are intrinsic to parallel execution and are commented in `sim.wgsl.js`.
+- **NOT verified** — no browser, no GPU, no WGSL validator in the build env.
+  All JS parses + the ES module graph imports clean (`node --check` + dynamic
+  import). WGSL is hand-reviewed only. **Likely needs real-browser debugging.**
+  User must open `?engine=gpu` on a WebGPU device and confirm: particles live,
+  births/deaths nonzero, field + glow render, Export genomes downloads a dump,
+  and the default (no flag) still runs the untouched CPU engine.
+- **Known risk:** all 6 compute passes share ONE compute pass encoder and rely
+  on WebGPU's automatic inter-dispatch memory barriers. If an implementation
+  doesn't honor that for these storage-buffer hazards, split into separate
+  `beginComputePass()` calls (or one submit per pass).
+- **NOT wired for GPU engine yet:** Supabase checkpoint/restore, champion
+  publish/seed (the buttons log "not wired"). Export works (buffer readback).
+  Also still Track-A-level scale by default (`maxPop` 2500); the point of Track
+  B is that raising `hidden`/`maxPop` now costs GPU time, not main-thread JS —
+  tune upward once verified.
+
+## M6 (Track A) — WebGPU rendering + genome export (DONE prior pass)
 
 - **Track A WebGPU renderer (`src/renderer-webgpu.js`).** Optional GPU renderer
   of the SAME lean snapshot the worker already streams — sim is untouched, still

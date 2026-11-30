@@ -1,14 +1,26 @@
-// Main thread: owns the worker, the canvas, and the controls. It never runs
-// the simulation — it only renders the latest snapshot on requestAnimationFrame
-// and forwards control messages. This keeps the page responsive no matter how
-// heavy the sim gets in the worker.
+// Main thread: owns the canvas, the controls, and the HUD. Two engines:
+//
+//   - CPU (default): the sim runs in a Web Worker (src/worker.js) and this
+//     thread only renders the streamed snapshot (WebGPU renderer, Track A, with
+//     a Canvas-2D fallback). This is the reference model.
+//   - GPU (opt-in via ?engine=gpu or localStorage ENGINE=gpu): the sim runs on
+//     the GPU in compute shaders (src/gpu/engine.js, Track B) and renders from
+//     its own buffers. A documented parallel variant of the same model.
+//
+// The two paths are mutually exclusive (a canvas can hold only one context
+// type), so we pick one up front and never touch the other.
 
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 import { createWebGPURenderer } from "./renderer-webgpu.js";
+import { createGPUEngine } from "./gpu/engine.js";
 
 const canvas = document.getElementById("view");
 const hud = document.getElementById("hud");
 const status = document.getElementById("status");
+
+const qp = new URLSearchParams(location.search);
+const gpuMode =
+  qp.get("engine") === "gpu" || localStorage.getItem("ENGINE") === "gpu";
 
 // A stable island id per browser so a refresh restores the SAME island.
 let islandId = localStorage.getItem("islandId");
@@ -17,52 +29,171 @@ if (!islandId) {
   localStorage.setItem("islandId", islandId);
 }
 
-// Credentials: localStorage overrides the config.js constants.
-const supa = {
-  url: localStorage.getItem("SUPABASE_URL") || SUPABASE_URL,
-  key: localStorage.getItem("SUPABASE_ANON_KEY") || SUPABASE_ANON_KEY,
-};
-
-const worker = new Worker(new URL("./worker.js", import.meta.url), {
-  type: "module",
-});
-worker.postMessage({ type: "init", islandId, supa });
-
-let frame = null;
 let persist = false;
 let lastSave = "";
 let renderLabel = "booting…";
+let engineLabel = gpuMode ? "GPU compute" : "CPU worker";
 
 function setStatus() {
   const mode = persist ? "persistent (Supabase)" : "in-memory only";
   status.innerHTML =
-    `island <b>${islandId}</b> · ${mode} · render <b>${renderLabel}</b>` +
-    (lastSave ? ` · ${lastSave}` : "");
+    `island <b>${islandId}</b> · engine <b>${engineLabel}</b> · ${mode} · ` +
+    `render <b>${renderLabel}</b>` + (lastSave ? ` · ${lastSave}` : "");
+}
+
+function updateHud(metrics) {
+  hud.innerHTML =
+    `tick <b>${metrics.tick}</b> &nbsp; pop <b>${metrics.population}</b> &nbsp; ` +
+    `avg&nbsp;energy <b>${metrics.avgEnergy.toFixed(1)}</b> &nbsp; ` +
+    `avg&nbsp;age <b>${metrics.avgAge.toFixed(0)}</b><br>` +
+    `births ${metrics.births} &nbsp; deaths ${metrics.deaths} &nbsp; ` +
+    `ROI <b>${(metrics.efficiency ?? 0).toFixed(2)}×</b> &nbsp; ` +
+    `lineages <b>${metrics.lineages ?? 0}</b> &nbsp; ` +
+    `dominant <b>${((metrics.dominantShare ?? 0) * 100).toFixed(0)}%</b><br>` +
+    `mutation <b>${(metrics.avgMutation ?? 0).toFixed(3)}</b> &nbsp; ` +
+    `season <b>${(metrics.season ?? 1).toFixed(2)}×</b>`;
+}
+
+// Download a normalized genome dump as JSON.
+function downloadGenomes({ islandId, tick, cfg, champion, genomes }) {
+  const payload = {
+    island: islandId,
+    tick,
+    exportedAt: new Date().toISOString(),
+    population: genomes.length,
+    cfg,
+    champion,
+    genomes,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${islandId}-tick${tick}-genomes.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  lastSave = `exported ${genomes.length} genome(s)`;
+  setStatus();
+}
+
+// Wire the control bar to whichever engine is active. `driver` provides the
+// behaviors; `grid()` returns the current field {W,H} for click→field mapping.
+function bindControls(driver, grid) {
+  document.getElementById("pause").onclick = (e) => {
+    const resume = e.target.textContent === "Resume";
+    driver.pause(!resume);
+    e.target.textContent = resume ? "Pause" : "Resume";
+  };
+  document.getElementById("reset").onclick = () => driver.reset();
+  document.getElementById("save").onclick = () => driver.save();
+  document.getElementById("publish").onclick = () => driver.publish();
+  document.getElementById("seed").onclick = () => driver.seed();
+  document.getElementById("export").onclick = () => driver.export();
+  document.getElementById("speed").oninput = (e) => driver.speed(+e.target.value);
+  document.getElementById("mut").oninput = (e) => {
+    driver.mutation(+e.target.value);
+    document.getElementById("mutval").textContent = (+e.target.value).toFixed(3);
+  };
+  canvas.onclick = (e) => {
+    const g = grid();
+    if (!g) return;
+    const rect = canvas.getBoundingClientRect();
+    driver.splash(
+      ((e.clientX - rect.left) / rect.width) * g.W,
+      ((e.clientY - rect.top) / rect.height) * g.H
+    );
+  };
+}
+
+if (gpuMode) {
+  runGpuEngine();
+} else {
+  runCpuEngine();
 }
 setStatus();
 
-worker.onmessage = (e) => {
-  const msg = e.data;
-  if (msg.type === "frame") {
-    frame = msg;
-  } else if (msg.type === "ready") {
-    persist = msg.persist;
-    setStatus();
-  } else if (msg.type === "side") {
-    if (msg.saved) lastSave = "saved " + new Date(msg.at).toLocaleTimeString();
-    else if (msg.error) lastSave = "save error: " + msg.error;
-    setStatus();
-  } else if (msg.type === "log") {
-    lastSave = msg.msg;
-    setStatus();
-  } else if (msg.type === "genomes") {
-    downloadGenomes(msg);
-  }
-};
+// ===========================================================================
+// CPU engine (default): Worker sim + main-thread render (Track A / 2D).
+// ===========================================================================
+function runCpuEngine() {
+  const supa = {
+    url: localStorage.getItem("SUPABASE_URL") || SUPABASE_URL,
+    key: localStorage.getItem("SUPABASE_ANON_KEY") || SUPABASE_ANON_KEY,
+  };
+  const worker = new Worker(new URL("./worker.js", import.meta.url), {
+    type: "module",
+  });
+  worker.postMessage({ type: "init", islandId, supa });
 
-// --- Canvas-2D renderer (fallback when WebGPU is unavailable) --------------
-// Same visual law as the WebGPU path: field blitted as a scaled image (warm =
-// energy, cool = information), particles drawn as hue-colored dots.
+  let frame = null;
+
+  worker.onmessage = (e) => {
+    const msg = e.data;
+    if (msg.type === "frame") {
+      frame = msg;
+    } else if (msg.type === "ready") {
+      persist = msg.persist;
+      setStatus();
+    } else if (msg.type === "side") {
+      if (msg.saved) lastSave = "saved " + new Date(msg.at).toLocaleTimeString();
+      else if (msg.error) lastSave = "save error: " + msg.error;
+      setStatus();
+    } else if (msg.type === "log") {
+      lastSave = msg.msg;
+      setStatus();
+    } else if (msg.type === "genomes") {
+      downloadGenomes({
+        islandId: msg.islandId,
+        tick: msg.tick,
+        cfg: msg.cfg,
+        champion: msg.champion,
+        genomes: msg.genomes,
+      });
+    }
+  };
+
+  // Renderer: WebGPU if supported, else Canvas 2D (async adapter request).
+  let drawFrame = null;
+  (async () => {
+    const gpu = await createWebGPURenderer(canvas);
+    if (gpu) {
+      drawFrame = gpu.render;
+      renderLabel = gpu.label;
+    } else {
+      drawFrame = makeCanvas2DRenderer();
+      renderLabel = "Canvas 2D";
+    }
+    setStatus();
+  })();
+
+  function render() {
+    if (frame && drawFrame) {
+      drawFrame(frame);
+      updateHud(frame.metrics);
+    }
+    requestAnimationFrame(render);
+  }
+  render();
+
+  bindControls(
+    {
+      pause: (v) => worker.postMessage({ type: "pause", value: !v }),
+      reset: () => worker.postMessage({ type: "reset" }),
+      save: () => worker.postMessage({ type: "saveNow" }),
+      publish: () => worker.postMessage({ type: "publishChampion" }),
+      seed: () => worker.postMessage({ type: "seedFromPool" }),
+      export: () => worker.postMessage({ type: "exportGenomes" }),
+      speed: (v) => worker.postMessage({ type: "speed", value: v }),
+      mutation: (v) => worker.postMessage({ type: "mutation", value: v }),
+      splash: (x, y) => worker.postMessage({ type: "splash", x, y }),
+    },
+    () => (frame ? { W: frame.W, H: frame.H } : null)
+  );
+}
+
+// Canvas-2D fallback renderer (same visual law as the WebGPU path).
 function makeCanvas2DRenderer() {
   const ctx = canvas.getContext("2d");
   let buf, bufCtx, img;
@@ -103,95 +234,50 @@ function makeCanvas2DRenderer() {
   };
 }
 
-// Pick the renderer: WebGPU if the device supports it, else Canvas 2D. This is
-// async (adapter/device request), so the render loop no-ops until it resolves.
-let drawFrame = null;
-(async () => {
-  const gpu = await createWebGPURenderer(canvas);
-  if (gpu) {
-    drawFrame = gpu.render;
-    renderLabel = gpu.label;
-  } else {
-    drawFrame = makeCanvas2DRenderer();
-    renderLabel = "Canvas 2D";
-  }
-  setStatus();
-})();
-
-function updateHud(metrics) {
-  hud.innerHTML =
-    `tick <b>${metrics.tick}</b> &nbsp; pop <b>${metrics.population}</b> &nbsp; ` +
-    `avg&nbsp;energy <b>${metrics.avgEnergy.toFixed(1)}</b> &nbsp; ` +
-    `avg&nbsp;age <b>${metrics.avgAge.toFixed(0)}</b><br>` +
-    `births ${metrics.births} &nbsp; deaths ${metrics.deaths} &nbsp; ` +
-    `ROI <b>${(metrics.efficiency ?? 0).toFixed(2)}×</b> &nbsp; ` +
-    `lineages <b>${metrics.lineages ?? 0}</b> &nbsp; ` +
-    `dominant <b>${((metrics.dominantShare ?? 0) * 100).toFixed(0)}%</b><br>` +
-    `mutation <b>${(metrics.avgMutation ?? 0).toFixed(3)}</b> &nbsp; ` +
-    `season <b>${(metrics.season ?? 1).toFixed(2)}×</b>`;
-}
-
-function render() {
-  if (frame && drawFrame) {
-    drawFrame(frame);
-    updateHud(frame.metrics);
-  }
-  requestAnimationFrame(render);
-}
-render();
-
-// --- Genome export: download this dish's full genetic code as JSON ---------
-function downloadGenomes(msg) {
-  const payload = {
-    island: msg.islandId,
-    tick: msg.tick,
-    exportedAt: new Date().toISOString(),
-    population: msg.genomes.length,
-    cfg: msg.cfg,
-    champion: msg.champion,
-    genomes: msg.genomes,
-  };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], {
-    type: "application/json",
+// ===========================================================================
+// GPU engine (opt-in): whole sim + render on the GPU. Supabase save/publish/
+// seed are not wired for this path yet (noted in BACKLOG); they log instead.
+// ===========================================================================
+async function runGpuEngine() {
+  const engine = await createGPUEngine(canvas, {
+    onMetrics: updateHud,
+    onLog: (m) => { lastSave = m; setStatus(); },
   });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${msg.islandId}-tick${msg.tick}-genomes.json`;
-  a.click();
-  URL.revokeObjectURL(url);
-  lastSave = `exported ${msg.genomes.length} genome(s)`;
-  setStatus();
-}
 
-// --- Controls --------------------------------------------------------------
-document.getElementById("pause").onclick = (e) => {
-  const resume = e.target.textContent === "Resume";
-  worker.postMessage({ type: "pause", value: resume });
-  e.target.textContent = resume ? "Pause" : "Resume";
-};
-document.getElementById("reset").onclick = () =>
-  worker.postMessage({ type: "reset" });
-document.getElementById("save").onclick = () =>
-  worker.postMessage({ type: "saveNow" });
-document.getElementById("publish").onclick = () =>
-  worker.postMessage({ type: "publishChampion" });
-document.getElementById("seed").onclick = () =>
-  worker.postMessage({ type: "seedFromPool" });
-document.getElementById("export").onclick = () =>
-  worker.postMessage({ type: "exportGenomes" });
-document.getElementById("speed").oninput = (e) =>
-  worker.postMessage({ type: "speed", value: +e.target.value });
-document.getElementById("mut").oninput = (e) => {
-  worker.postMessage({ type: "mutation", value: +e.target.value });
-  document.getElementById("mutval").textContent = (+e.target.value).toFixed(3);
-};
-canvas.onclick = (e) => {
-  if (!frame) return;
-  const rect = canvas.getBoundingClientRect();
-  worker.postMessage({
-    type: "splash",
-    x: ((e.clientX - rect.left) / rect.width) * frame.W,
-    y: ((e.clientY - rect.top) / rect.height) * frame.H,
-  });
-};
+  if (!engine) {
+    // WebGPU unavailable: fall back to the CPU engine so the page still works.
+    engineLabel = "CPU worker (GPU unsupported)";
+    renderLabel = "booting…";
+    setStatus();
+    runCpuEngine();
+    return;
+  }
+
+  renderLabel = engine.label;
+  engineLabel = "GPU compute";
+  setStatus();
+
+  bindControls(
+    {
+      pause: (v) => engine.pause(v),
+      reset: () => engine.reset(),
+      save: () => { lastSave = "save: not wired for GPU engine"; setStatus(); },
+      publish: () => { lastSave = "publish: not wired for GPU engine"; setStatus(); },
+      seed: () => { lastSave = "seed: not wired for GPU engine"; setStatus(); },
+      export: async () => {
+        const dump = await engine.exportGenomes();
+        downloadGenomes({
+          islandId: islandId + "-gpu",
+          tick: dump.tick,
+          cfg: dump.cfg,
+          champion: null,
+          genomes: dump.genomes,
+        });
+      },
+      speed: (v) => engine.setSpeed(v),
+      mutation: (v) => engine.setMutation(v),
+      splash: (x, y) => engine.splash(x, y),
+    },
+    () => ({ W: 128, H: 128 })
+  );
+}
