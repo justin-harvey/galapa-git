@@ -46,8 +46,13 @@ export const DEFAULT_CFG = {
   writeCost: 0.4, // cost multiplier on signal deposited
   writeScale: 1.5, // how much signal a full write deposits
   accelScale: 0.4,
-  drag: 0.9,
+  drag: 0.93, // momentum persistence: higher = smoother gliding, less jitter
   maxSpeed: 3,
+  // Steering inertia: fraction of the controller's commanded thrust adopted per
+  // tick. <1 means a cell eases into a new heading over several ticks (like a
+  // real microswimmer) instead of snapping, which is what kills the per-tick
+  // twitchiness. 1 = old instantaneous behavior.
+  steerSmooth: 0.2,
 
   // Reproduction
   replicateThreshold: 100, // surplus needed before a split is even attempted
@@ -114,6 +119,8 @@ export class World {
       y,
       vx: 0,
       vy: 0,
+      ax: 0, // applied (inertia-smoothed) acceleration, carried between ticks
+      ay: 0,
       energy,
       age: 0,
       gained: 0, // cumulative energy absorbed (for the energy-ROI observable)
@@ -150,8 +157,14 @@ export class World {
       p.hNext = tmp;
 
       // --- 3. Act: move --------------------------------------------------
-      const ax = Math.tanh(out[OUT.AX]) * cfg.accelScale;
-      const ay = Math.tanh(out[OUT.AY]) * cfg.accelScale;
+      // The controller COMMANDS a thrust; the cell can't apply it instantly.
+      // Ease the applied acceleration toward the command (steering inertia), so
+      // headings change over several ticks and motion reads as smooth runs.
+      const cax = Math.tanh(out[OUT.AX]) * cfg.accelScale;
+      const cay = Math.tanh(out[OUT.AY]) * cfg.accelScale;
+      p.ax += (cax - p.ax) * cfg.steerSmooth;
+      p.ay += (cay - p.ay) * cfg.steerSmooth;
+      const ax = p.ax, ay = p.ay;
       p.vx = (p.vx + ax) * cfg.drag;
       p.vy = (p.vy + ay) * cfg.drag;
       const sp = Math.hypot(p.vx, p.vy);

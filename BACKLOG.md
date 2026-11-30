@@ -12,6 +12,21 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
 
 ## Status
 
+- **Supabase hosted persistence — WIRED + VERIFIED (2026-11-30).** The app is
+  pointed at a real hosted project: `src/config.js` carries the project URL
+  (`https://cgttggypfzmravfjpwoo.supabase.co`) + anon key (public client key,
+  RLS-governed, safe to commit). Schema was applied to the hosted DB via the
+  Supabase **Management API** query endpoint (not a local paste), and the full
+  path was proven end-to-end: an anon `POST /checkpoints` returns 201 and the row
+  surfaces in `island_summary`. Supabase CLI (v3.1.0) scaffolded here
+  (`supabase/config.toml`, `supabase/migrations/20261130165850_init_fieldsim.sql`
+  = copy of schema.sql). NOTE: schema is applied but NOT yet registered in the
+  migration-history table — `supabase db push` has not run (needs
+  `supabase login` + `supabase link --project-ref cgttggypfzmravfjpwoo` + DB
+  password). Project is owned by `deanburke10@gmail.com` — confirm that's
+  intended before relying on it (the public anon key is in the public repo).
+  The CPU engine persists; **the GPU engine (?engine=gpu) does NOT yet** (its
+  Save/Publish/Seed log "not wired").
 - **M0 — Foundations: DONE.** Single-island browser sim; field tensor
   (128×128×8), drifting Gaussian "sunlight," energy/death, tiny RNN controller
   (~533 params at defaults), chemistry trade-offs, replication+mutation, canvas
@@ -184,6 +199,65 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
   B is that raising `hidden`/`maxPop` now costs GPU time, not main-thread JS —
   tune upward once verified.
 
+## GPU engine — why it doesn't run yet (DIAGNOSED 2026-11-30)
+
+Root cause found by code read (no browser needed to see it):
+
+- **The compute bind group layout declares 9 storage buffers**
+  (`src/gpu/engine.js:81-87`): bindings 1-8 are read_write storage
+  (`state, genes, hiddenS, field, fieldTmp, fdelta, freeList, counters`) and
+  binding 9 is read-only storage (`sources`). **Read-only storage still counts.**
+  WebGPU's default `maxStorageBuffersPerShaderStage` is **8**, and
+  `requestDevice()` is called with **no `requiredLimits`** (`engine.js:33`), so
+  the device gets the spec default regardless of adapter capability. Creating a
+  9-storage-buffer layout throws a validation error on a standard config.
+- **It fails hard instead of falling back.** The `try/catch` only wraps
+  `requestAdapter`/`requestDevice` (`engine.js:30-37`); the layout/pipeline setup
+  runs outside it. So `createGPUEngine` *rejects* rather than returning `null`,
+  the `await` in `main.js:242` throws, and the `if (!engine)` CPU fallback
+  (`main.js:247`) never runs. Symptom: `?engine=gpu` → black canvas, status stuck
+  at `render booting…`, uncaught WebGPU validation error naming
+  `maxStorageBuffersPerShaderStage` in the console. **That console line is the
+  confirmation — check it first.** (If recent Chrome has raised the default and
+  there's no such error, the per-stage limit isn't the problem and we chase the
+  next thing — but Firefox/Safari/ANGLE/most integrated GPUs still enforce 8.)
+- **NOT the bug:** the "known risk" of all 6 passes sharing one
+  `beginComputePass()`. WebGPU auto-synchronizes between consecutive
+  `dispatchWorkgroups` in a compute pass. Field double-buffering and the atomic
+  free-list birth logic are correct. Don't split the pass — it won't help.
+
+**Fix (two parts, do both):**
+1. *Portable fix* — drop to 8 storage buffers by moving `sources` out of a
+   storage buffer and into the `Params` uniform as a fixed `array<vec4f, N>`
+   (numSources is tiny). Works on every WebGPU device, no `requiredLimits`.
+   (Alternative: request `requiredLimits: { maxStorageBuffersPerShaderStage: 10 }`
+   clamped to `adapter.limits.…`, but that depends on adapter support.)
+2. *Robustness* — move all setup inside the `try/catch` so any failure returns
+   `null` and cleanly falls back to CPU; the page can never hard-crash on the GPU
+   path again.
+
+## Visual + motion realism pass (2026-11-30)
+
+By request: calmer, more cell-like look and motion on the CPU (default) path.
+
+- **Steering inertia (`world.js`).** The controller's AX/AY output no longer
+  snaps the thrust each tick; the applied acceleration (`p.ax`/`p.ay`, new
+  per-particle state) eases toward the command by `cfg.steerSmooth` (0.2). Cells
+  now turn over ~5 ticks instead of instantly, so motion reads as smooth runs,
+  not per-tick jitter. `drag` bumped 0.9→0.93 for a touch more glide/momentum.
+  Energy accounting unchanged in shape: `moveCost` is charged on the *applied*
+  `p.ax/p.ay` (the real thrust), so the thermodynamics stay honest.
+  - **This changes the CPU reference model's dynamics** (deliberately). The GPU
+    WGSL `stepParticles` does NOT have steering inertia yet — if/when the GPU
+    engine runs, add the same two eased-accel lines + `ax`/`ay` fields to the
+    `Particle` struct to keep parity. Noted so the two paths don't silently diverge.
+- **Less cartoony particles (both renderers).** Dropped the neon additive-glow
+  dots for translucent, muted cells: saturation 0.85→~0.42, standard alpha blend
+  (no blow-out-to-white bloom), a soft membrane rim and a faint nucleus. Lineage
+  hue is preserved (still how you read lineages) — just no longer neon. Applied
+  to `src/renderer-webgpu.js` (Track A, the default on WebGPU browsers) and the
+  Canvas-2D fallback in `src/main.js`. The field color law is untouched.
+
 ## M6 (Track A) — WebGPU rendering + genome export (DONE prior pass)
 
 - **Track A WebGPU renderer (`src/renderer-webgpu.js`).** Optional GPU renderer
@@ -247,6 +321,16 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
 ```bash
 cd /home/nah/field-sim && npx serve .      # needs HTTP, not file://
 ```
-Persistence: create Supabase project → run `supabase/schema.sql` → in page
-console set `localStorage SUPABASE_URL` + `SUPABASE_ANON_KEY` → reload. Status
-line should read "persistent (Supabase)"; refresh → "restored island-… @ tick N".
+Persistence is **already wired** — `src/config.js` carries the hosted project
+URL + anon key, so just serve + open the default (CPU) page: the status line
+should read "persistent (Supabase)" and refresh → "restored island-… @ tick N".
+The `islands dashboard →` link shows the island within one 5s poll. (Per-browser
+`localStorage SUPABASE_URL`/`SUPABASE_ANON_KEY` still override config.js if you
+want to point a dish at a different project.)
+
+GPU engine: open `?engine=gpu`. Renders + simulates on the GPU; Save/Publish/Seed
+are NOT wired to Supabase yet (they log "not wired").
+
+To register the already-applied schema as a migration (optional):
+`supabase login` → `supabase link --project-ref cgttggypfzmravfjpwoo` →
+`supabase db push`.

@@ -84,26 +84,33 @@ fn vpart(@builtin(vertex_index) vi : u32,
                                 vec2f(-1.0, 1.0), vec2f(1.0, 1.0));
   let c  = corners[vi];
   let en = inst.z;
-  // Core radius matches the 2D path; sprite is a bit larger so the soft
-  // falloff reads as glow.
-  let rad = clamp(1.0 + en * 0.03, 1.2, 5.0) * 2.4;
+  // Cell body radius; tighter than the old glow sprite (no big halo now).
+  let rad = clamp(2.0 + en * 0.03, 2.0, 7.0) * 1.6;
   // Field-space position -> NDC (flip y so row 0 is at the top).
   let ndc = vec2f(inst.x / U.grid.x * 2.0 - 1.0, 1.0 - inst.y / U.grid.y * 2.0);
   let off = c * rad / U.resolution * 2.0;
   var o : PartVSOut;
   o.pos   = vec4f(ndc + off, 0.0, 1.0);
   o.local = c;
-  o.color = hsl2rgb(inst.w, 0.85, 0.6);
+  // Muted, desaturated hue so cells look organic, not neon. Lineage still reads.
+  o.color = hsl2rgb(inst.w, 0.42, 0.58);
   return o;
 }
 
 @fragment
 fn fpart(i : PartVSOut) -> @location(0) vec4f {
-  let d    = length(i.local);
-  let a    = smoothstep(1.0, 0.0, d);     // soft halo
-  let core = smoothstep(0.55, 0.0, d);    // bright center
-  let col  = i.color * (0.35 + core * 0.9);
-  return vec4f(col * a, a);
+  let d = length(i.local);
+  // Translucent cytoplasm with a soft rim (alpha-blended, no additive bloom):
+  // a faint nucleus brighten toward the center and a slightly brighter membrane
+  // band near the edge read as a cell rather than a glowing dot.
+  let edge     = 1.0 - smoothstep(0.86, 1.0, d);          // body alpha, soft rim
+  let nucleus  = smoothstep(0.42, 0.0, d);                // center
+  let membrane = smoothstep(0.6, 0.92, d) * (1.0 - smoothstep(0.92, 1.0, d));
+  var col = i.color * 0.55;
+  col = col + i.color * nucleus * 0.5;
+  col = mix(col, i.color * 1.25, membrane * 0.6);
+  let a = edge * 0.72;
+  return vec4f(col, a);
 }
 `;
 
@@ -151,10 +158,11 @@ export async function createWebGPURenderer(canvas) {
         targets: [
           {
             format,
-            // Additive blend -> bloom where particles overlap.
+            // Standard alpha blend -> translucent cells, no blow-out-to-white
+            // bloom where they overlap (that was the cartoony look).
             blend: {
-              color: { srcFactor: "src-alpha", dstFactor: "one", operation: "add" },
-              alpha: { srcFactor: "one", dstFactor: "one", operation: "add" },
+              color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
             },
           },
         ],

@@ -223,12 +223,28 @@ function makeCanvas2DRenderer() {
 
     const sx = canvas.width / W;
     const sy = canvas.height / H;
+    // Cells, not neon dots: a translucent muted cytoplasm, a soft membrane rim,
+    // and a faint nucleus. Lineage hue is kept (that's how lineages read) but
+    // desaturated so the scene looks like cells under a scope, not a cartoon.
     for (let i = 0; i < parts.length; i += 4) {
       const en = parts[i + 2];
-      const r = Math.max(1.2, Math.min(5, 1 + en * 0.03));
+      const r = Math.max(2, Math.min(7, 2 + en * 0.03));
+      const hue = parts[i + 3] | 0;
+      const cx = parts[i] * sx;
+      const cy = parts[i + 1] * sy;
+      // cytoplasm
+      ctx.fillStyle = `hsla(${hue} 42% 58% / 0.5)`;
       ctx.beginPath();
-      ctx.fillStyle = `hsl(${parts[i + 3] | 0} 85% 60%)`;
-      ctx.arc(parts[i] * sx, parts[i + 1] * sy, r, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      // membrane
+      ctx.lineWidth = Math.max(0.6, r * 0.18);
+      ctx.strokeStyle = `hsla(${hue} 48% 44% / 0.85)`;
+      ctx.stroke();
+      // nucleus
+      ctx.fillStyle = `hsla(${hue} 38% 40% / 0.55)`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
       ctx.fill();
     }
   };
