@@ -1,0 +1,10 @@
+{
+  "name": "field-sim",
+  "version": "0.1.0",
+  "description": "Galapagos-style artificial-life field simulation (single island, Milestone 0).",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "npx serve ."
+  }
+}

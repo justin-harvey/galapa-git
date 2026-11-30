@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Field Sim — islands dashboard</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0;
+        background: #0b0d12;
+        color: #cdd6e4;
+        font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+        padding: 16px;
+      }
+      header {
+        display: flex;
+        align-items: baseline;
+        gap: 14px;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+      }
+      h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: .02em; }
+      a { color: #8fd6ff; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .sub { color: #7c88a1; font-size: 11px; }
+      #status { color: #7c88a1; font-size: 11px; }
+      #status.warn { color: #f2b24c; }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        background: #131722;
+        border: 1px solid #222838;
+        border-radius: 6px;
+        overflow: hidden;
+      }
+      th, td {
+        padding: 7px 10px;
+        text-align: left;
+        border-bottom: 1px solid #1c2230;
+        white-space: nowrap;
+      }
+      th {
+        color: #9aa6c0;
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: .04em;
+      }
+      td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+      tr:last-child td { border-bottom: none; }
+      tr.mine td { background: #16203a; }
+      td.id { color: #cdd6e4; }
+      .tag {
+        background: #2c3550; color: #8fd6ff; border-radius: 4px;
+        padding: 1px 5px; font-size: 10px; margin-left: 4px;
+      }
+      .dim { color: #4a5368; }
+      .bar {
+        position: relative; width: 110px; height: 14px;
+        background: #1b2132; border: 1px solid #2c3550; border-radius: 3px;
+      }
+      .bar span {
+        position: absolute; left: 0; top: 0; bottom: 0;
+        background: linear-gradient(90deg, #a8611f, #f2b24c);
+        border-radius: 2px;
+      }
+      .bar.good span {
+        background: linear-gradient(90deg, #1f7a4d, #4fd48a);
+      }
+      .bar em {
+        position: absolute; inset: 0; display: flex; align-items: center;
+        justify-content: center; font-style: normal; font-size: 10px;
+        color: #e6edf7; text-shadow: 0 0 3px #0b0d12;
+      }
+      #empty { color: #7c88a1; padding: 16px 2px; display: none; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Field Sim · islands</h1>
+      <span class="sub">live metrics across every persisted island · <a href="./index.html">← back to the sim</a></span>
+    </header>
+    <div id="status" class="sub">booting…</div>
+    <table>
+      <thead>
+        <tr>
+          <th>island</th>
+          <th class="num">tick</th>
+          <th class="num">pop</th>
+          <th class="num">avg&nbsp;energy</th>
+          <th class="num">avg&nbsp;age</th>
+          <th class="num">births</th>
+          <th class="num">deaths</th>
+          <th>energy&nbsp;ROI</th>
+          <th class="num">lineages</th>
+          <th class="num">dominant</th>
+          <th class="num">mutation</th>
+          <th class="num">persisted</th>
+          <th class="num">last&nbsp;ckpt</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="empty">No islands yet. Open the sim with Supabase credentials set and let it checkpoint.</div>
+    <script type="module" src="./src/dashboard.js"></script>
+  </body>
+</html>

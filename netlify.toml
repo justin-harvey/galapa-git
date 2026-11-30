@@ -1,0 +1,14 @@
+# Static site, no build step. The whole simulation is client-side ES modules.
+[build]
+  publish = "."
+  command = ""
+
+# NOTE: If you later move the field into a SharedArrayBuffer across the worker
+# and main thread, you'll need cross-origin isolation. Re-enable then — but be
+# aware COEP:require-corp can block cross-origin CDN imports, so use it with the
+# Supabase REST calls (CORS fetches, which remain allowed) in mind.
+# [[headers]]
+#   for = "/*"
+#   [headers.values]
+#     Cross-Origin-Opener-Policy = "same-origin"
+#     Cross-Origin-Embedder-Policy = "credentialless"

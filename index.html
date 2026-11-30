@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Field Sim — Milestone 0 (single island)</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0;
+        background: #0b0d12;
+        color: #cdd6e4;
+        font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+        padding: 16px;
+      }
+      h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: .02em; }
+      .sub { color: #7c88a1; font-size: 11px; }
+      canvas {
+        border: 1px solid #222838;
+        border-radius: 6px;
+        image-rendering: pixelated;
+        cursor: crosshair;
+        max-width: 100%;
+      }
+      #hud {
+        background: #131722;
+        border: 1px solid #222838;
+        border-radius: 6px;
+        padding: 8px 12px;
+        min-width: 560px;
+        text-align: center;
+      }
+      #hud b { color: #8fd6ff; font-weight: 600; }
+      .controls { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; justify-content: center; }
+      button {
+        background: #1b2132; color: #cdd6e4; border: 1px solid #2c3550;
+        border-radius: 5px; padding: 5px 12px; cursor: pointer; font: inherit;
+      }
+      button:hover { background: #242c42; }
+      label { color: #9aa6c0; display: flex; gap: 6px; align-items: center; }
+      input[type="range"] { width: 120px; }
+    </style>
+  </head>
+  <body>
+    <h1>Field Sim · single island</h1>
+    <div class="sub">
+      continuous particles over a discrete multi-channel field · no direct
+      interaction · intrinsic selection · click the canvas to drop energy
+      · <a href="./dashboard.html" style="color:#8fd6ff">islands dashboard →</a>
+    </div>
+    <canvas id="view" width="640" height="640"></canvas>
+    <div id="hud">booting…</div>
+    <div id="status" class="sub">booting…</div>
+    <div class="controls">
+      <button id="pause">Pause</button>
+      <button id="reset">Reset (new seed)</button>
+      <button id="save">Save now</button>
+      <button id="publish" title="Export this dish's champion (dominant lineage) to the shared pool">Publish champion</button>
+      <button id="seed" title="Inject champions other dishes have published into this dish">Seed from champions</button>
+      <label>speed
+        <input id="speed" type="range" min="1" max="8" step="1" value="2" />
+      </label>
+      <label>mutation
+        <input id="mut" type="range" min="0" max="0.12" step="0.005" value="0.03" />
+        <span id="mutval">0.030</span>
+      </label>
+    </div>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

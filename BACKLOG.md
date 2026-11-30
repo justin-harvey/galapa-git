@@ -1,0 +1,175 @@
+# Field Sim — Backlog & Handoff
+
+_Last updated: 2026-11-30_
+
+Galápagos-style artificial-life sim: continuous particles over a discrete
+multi-channel field, per-particle heritable RNN + chemistry, energy economy,
+death, replication/mutation, purely intrinsic selection. Target end-state =
+distributed multi-island (Netlify + Supabase) with cross-pollination.
+
+Location: `/home/nah/field-sim/` · static, zero-build, ES modules + Web Worker.
+Not yet a git repo / not yet deployed.
+
+## Status
+
+- **M0 — Foundations: DONE.** Single-island browser sim; field tensor
+  (128×128×8), drifting Gaussian "sunlight," energy/death, tiny RNN controller
+  (~533 params at defaults), chemistry trade-offs, replication+mutation, canvas
+  render, HUD metrics, controls (pause/reset/speed/mutation, click=energy splash).
+- **M1 — Single persistent island: DONE.** Supabase persistence via raw
+  PostgREST `fetch` (no SDK, no build). Checkpoints every ~3s sim-time + "Save
+  now"; restores latest checkpoint for a stable (localStorage) island id on
+  load. Degrades to in-memory when no creds. `supabase/schema.sql` =
+  paste-ready tables + RLS. M3/M4 migrant-pool table + store methods already
+  built but not yet wired into the UI/loop.
+- **M2 — Island identity & metrics: DONE.** New `dashboard.html` +
+  `src/dashboard.js`: polls (5s) a per-island summary over PostgREST and renders
+  a table — tick, pop, avg energy/age, births/deaths, **energy-ROI bar**,
+  **lineage diversity**, **dominant-lineage share**, persistence time
+  (first→last checkpoint), last-checkpoint age; highlights this browser's own
+  island; links to/from the sim; client-side aggregation fallback if the view is
+  absent. Schema adds idempotent `efficiency`/`lineages`/`dominant_share` columns
+  (+ legacy nullable `complexity`) and an `island_summary` view with anon select.
+  - **Metric = intrinsic observables, not an imposed fitness.** Per the Fraser
+    framing (energy persistence IS the selector; no separate `f(i)`), the
+    displayed score is **energy ROI** = cumulative energy gained ÷ spent, read
+    off the energy rule itself. Plus **lineage diversity / dominant share** so
+    you can see selection consolidating onto a winner. The earlier
+    spatial-entropy "complexity" metric was dropped (it measured dispersion, not
+    evolutionary success).
+- **Anti-plateau pass (DONE).** Two intrinsic mechanisms so traits keep
+  developing (no imposed "be novel/complex" reward):
+  - **Environmental seasons** (`field.js`): a slow global multiplier on incoming
+    light, `1 + seasonAmp·sin(2π·t/seasonPeriod)` (defaults ±40%, 4000-step
+    cycle). Keeps the fitness landscape moving so a tuned strategy periodically
+    starves. Pure physics; `seasonAmp 0` disables. Current factor shown in HUD.
+  - **Self-adaptive (heritable) mutation rate** (`genome.js`): each genome
+    carries its own `mutationRate`; on a split it drifts log-normally
+    (`metaMutation`) then sets the weight-noise std. `cfg.mutationRate` (the UI
+    slider) is now a live FLOOR + the seed value; `mutationCeil` guards against
+    error catastrophe. A static world lets rates relax to the floor; a moving
+    one rewards keeping them high — so seasons + this pair up by design. Verified:
+    rates vary across the pop (183 distinct, 0.030–0.056), respect floor/ceil.
+  - Telemetry: `avgMutation` + `season` in metrics/HUD; `avg_mutation` persisted
+    (new schema column + view) and shown as a dashboard column.
+- **Core rule: parent-chosen replication split (DONE this pass).** Added a 6th
+  RNN output `OUT.SPLIT`; on replication the parent gives the child
+  `energy * sigmoid(SPLIT)` of its CURRENT energy (plus a fixed `replicateOverhead`
+  thermodynamic cost). Removed the hardcoded `childEnergy` constant — brood
+  size/investment is now evolved, not an experimenter knob, so r/K trade-offs can
+  emerge. `replicateThreshold` kept as the surplus gate. `deserializeGenome` pads
+  pre-SPLIT (5-output) genomes with a zero-weight neutral output so old
+  checkpoints/migrants stay forward-compatible. Verified: births vary 19→171
+  energy across 412 distinct values (not a constant); ROI ~6× in a thriving dish.
+- **M3 (champion loop) — mostly DONE this pass.** Dish→champion→seed loop wired:
+  - **Lineage tracking** (`world.js`): every particle carries a founder
+    `lineage` id (children inherit, migrants/seeds found fresh ones); cumulative
+    `gained`/`spent` per particle. `lineageCounts()` / `dominantLineage()`.
+  - **Champion = revealed winner, not a scored one** (`checkpoint.js
+    championGenome`): top-energy living member of the most-abundant surviving
+    lineage — reads off who intrinsic selection favored, so exporting across
+    dishes doesn't smuggle an external objective back in.
+  - **Wiring** (`worker.js`): checkpoints store the new metrics; champion
+    auto-published to the `migrants` pool every ~12s (throttled); a FRESH dish
+    (no checkpoint) seeds its whole starting population from the pool instead of
+    random; `Publish champion` / `Seed from champions` UI buttons. Continuous
+    per-tick migration (M4) remains the commented seam in `sideTasks`.
+
+## Verified
+
+- All modules parse (`node --check`).
+- Headless 2k–4k step runs stable across seeds; births AND deaths nonzero.
+- Checkpoint round-trip (serialize → JSON → restore) keeps island alive.
+- Store degrade-to-null + URL building tested.
+- **M2/M3 metrics + champion loop**: headless-verified. Lineage tracking sane
+  (300 unique founders → consolidate to ~28 lineages, one dominant ~65%, after
+  2500 steps). Energy ROI bounded/meaningful (~5× in a thriving dish). Champion
+  extraction returns a serializable genome from the dominant lineage. Seed round
+  trip works: a fresh dish seeded from champions survives a realistic founder
+  bottleneck (dips near-extinction ~t800) then re-establishes and climbs to ROI
+  1.86× by t2500. All modules `node --check`.
+- **Transplant shock is signal — do NOT soften.** Champions bred at carrying
+  capacity can crash to near-extinction (or fully extinct) when seeded into an
+  empty field. That is honest accounting, not a bug: a genome overfit to its
+  home field's state was never as general as its home-field energy balance
+  implied. Keeping selection drastic turns the champion loop into a *generality
+  filter* — only transferable strategies re-establish. Seeding is already
+  unbiased: champions and random founders start with the same `startEnergy`
+  bootstrap (the one unavoidable ex-nihilo gift); giving champions MORE would be
+  exactly the experimenter subsidy the energy-only model rejects. No softening.
+- **Dashboard + loop NOT verified in a real browser / against live Supabase**
+  (no browser + no creds in build env). Left for the user: re-run `schema.sql`
+  (adds the metric columns + `island_summary` view), open the sim to let it
+  checkpoint + auto-publish, then open `dashboard.html`; try Publish/Seed.
+- **NOT verified in a real browser** (no browser in the build env). Left for
+  the user: open the page, confirm canvas render + refresh-restore live.
+
+## Architecture (don't break these)
+
+- Sim runs entirely in `src/worker.js` (Web Worker). Main thread only renders.
+- **Fixed-timestep** loop in the worker (`stepsPerTick` × every TICK_MS);
+  decoupled from `requestAnimationFrame`. Do NOT move the particle loop into rAF.
+- Lean transferable snapshot per frame (particle x/y/energy/hue + 2 field
+  channels). Backend I/O only in the slow `sideTasks` loop — never the hot path.
+- Worker waits for an `init` message (island id + Supabase creds) before first
+  tick, so it can restore before stepping.
+
+## Tuning notes (important — selection is knife-edge)
+
+- Energy was unbounded at first → added `maxEnergy` cap (default 300) so surplus
+  must be spent, not banked. Without it avg energy climbs forever and selection
+  barely operates.
+- Carrying capacity currently > `maxPop`, so population pins the cap (2500) with
+  ongoing birth/death turnover. That's a healthy thriving world, not a bug.
+- Starve too hard (few/weak sources + high metabolic + high decay) and the
+  random seed population goes EXTINCT before any good strategy emerges. Config
+  "S4" (2 sources, strength 0.3, decay 0.97) was extinction; avoid that corner.
+- Current defaults (`DEFAULT_CFG` in `src/world.js`): 3 sources, strength 0.35,
+  metabolic 0.3 — the liveliest stable regime found (most turnover).
+- Scarcity knobs: `metabolic`, `sourceStrength`, `numSources`, `decay`, `maxPop`.
+
+## Next up — M4 (automated / continuous migration)
+
+- M3 champion loop is wired (see Status). Selection stays drastic by design (no
+  softening — see tuning note). Optional polish: show the champion's lineage/age
+  on publish.
+- M4: uncomment the `fetchMigrants` + `injectMigrant` block in `worker.js`
+  `sideTasks` for continuous trickle migration; add topology controls (rate,
+  count, global vs limited). Add a Supabase Edge Function / cron to rank pool
+  entries (e.g. prune to the best-ROI champions) so the pool doesn't grow
+  unbounded and seeding pulls genuinely strong genomes.
+
+## Later — M5/M6
+
+- M5: many concurrent islands; genome serialization efficiency (current
+  checkpoint ≈ 56 KB JSON for 5 genomes — consider Float16/base64 packing);
+  anti-spam + auth; tighten RLS (demo policies allow anon read/append to all).
+- M6: lineage tracking (DONE — founder ids + diversity/dominance metrics),
+  per-island configurable params UI, experiment logging, optional WebGPU for the
+  field/forward pass, docs for spinning up islands.
+
+## Open issues / decisions
+
+- **Model-fidelity gaps still to the pure model** (each hands a decision back to
+  the genome, no softening — parent-chosen split already closed this pass):
+  (1) absorption affects energy only, not velocity (chemistry should be able to
+  push the particle); (2) perception is a single local cell, not an evolvable
+  read range / gradients; (3) field writes go into a fixed inherited channel,
+  not an aimed direction/target in field space. Deferred by user for now.
+- Scale toward the paper's 10–50k-param nets: raise `hidden` and `channels` in
+  `DEFAULT_CFG`; forward/mutation code unchanged. Watch browser perf; move to
+  Web Worker pool or WebGPU before going big.
+- Architecture evolution (mutable net topology) is NOT implemented — M0 fixes
+  the arch. Open design item for later.
+- `netlify.toml` COOP/COEP headers are commented out (unused; would block CDN
+  imports). Re-enable with `credentialless` only if/when SharedArrayBuffer lands.
+- Not in git, not deployed — do both when ready (`npx netlify deploy --prod --dir .`).
+
+## Run / deploy / enable persistence
+
+```bash
+cd /home/nah/field-sim && npx serve .      # needs HTTP, not file://
+```
+Persistence: create Supabase project → run `supabase/schema.sql` → in page
+console set `localStorage SUPABASE_URL` + `SUPABASE_ANON_KEY` → reload. Status
+line should read "persistent (Supabase)"; refresh → "restored island-… @ tick N".

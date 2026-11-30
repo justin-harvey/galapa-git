@@ -1,0 +1,334 @@
+// The World ties the field and the particle population together and advances
+// the whole simulation one tick at a time. Selection is purely intrinsic:
+// nothing scores particles. They persist only by keeping energy > 0 and
+// replicate only when they have managed enough surplus to pay for a child.
+
+import { Field } from "./field.js";
+import { makeRng } from "./rng.js";
+import {
+  randomGenome,
+  mutate,
+  forward,
+  inputSize,
+  OUT,
+  N_OUT,
+} from "./genome.js";
+
+export const DEFAULT_CFG = {
+  // Field
+  W: 128,
+  H: 128,
+  channels: 8,
+  decay: 0.985,
+  diffuse: 0.08,
+  numSources: 3,
+  sourceSigma: 7,
+  sourceStrength: 0.35,
+
+  // Seasons: a slow global swing in incoming light so the landscape never
+  // settles. seasonAmp 0 (or seasonPeriod 0) disables it.
+  seasonPeriod: 4000, // field-steps per full summer→winter→summer cycle
+  seasonAmp: 0.4, // fractional light swing (±40%): range ~[0.6, 1.4]×
+
+  // Controller
+  hidden: 16,
+
+  // Population
+  initPop: 300,
+  maxPop: 2500,
+  startEnergy: 50,
+
+  // Energy economy
+  metabolic: 0.3, // flat cost of being alive, per tick (sets carrying capacity)
+  moveCost: 0.03, // cost multiplier on acceleration^2
+  absorbMax: 1.2, // cap on how much a particle can absorb per tick
+  absorbDrain: 0.6, // fraction of the cell's energy removed when absorbing
+  writeCost: 0.4, // cost multiplier on signal deposited
+  writeScale: 1.5, // how much signal a full write deposits
+  accelScale: 0.4,
+  drag: 0.9,
+  maxSpeed: 3,
+
+  // Reproduction
+  replicateThreshold: 100, // surplus needed before a split is even attempted
+  replicateOverhead: 12, // thermodynamic cost of a split (child amount is evolved)
+  maxEnergy: 300, // hard cap: no unbounded banking, so surplus must be spent
+
+  // Evolution. mutationRate is the heritable per-genome rate's FLOOR + starting
+  // value (the UI slider drives it live); metaMutation is how fast that rate
+  // itself drifts across a split; mutationCeil caps it against error catastrophe.
+  mutationRate: 0.03,
+  metaMutation: 0.08,
+  mutationCeil: 0.3,
+
+  seed: 12345,
+};
+
+export class World {
+  constructor(cfg = {}) {
+    this.cfg = { ...DEFAULT_CFG, ...cfg };
+    this.rng = makeRng(this.cfg.seed);
+    this.field = new Field(
+      this.cfg.W,
+      this.cfg.H,
+      this.cfg.channels,
+      this.rng,
+      this.cfg
+    );
+    this.tick = 0;
+    this.births = 0;
+    this.deaths = 0;
+    this.nextId = 1;
+    this.nextLineage = 1; // founder id handed to each independently-seeded lineage
+
+    this.particles = [];
+    for (let i = 0; i < this.cfg.initPop; i++) {
+      this.particles.push(this.spawnRandom());
+    }
+
+    // Reused scratch buffers for the RNN forward pass (avoids per-tick GC).
+    const I = inputSize(this.cfg.channels);
+    this._x = new Float32Array(I);
+    this._out = new Float32Array(N_OUT);
+  }
+
+  spawnRandom() {
+    const g = randomGenome(this.rng, this.cfg);
+    return this.makeParticle(
+      g,
+      this.rng.next() * this.cfg.W,
+      this.rng.next() * this.cfg.H,
+      this.cfg.startEnergy,
+      this.nextLineage++ // a random founder starts its own lineage
+    );
+  }
+
+  // lineage: the founding ancestor's id. Children inherit it, so lineage size
+  // in the living population is the revealed result of intrinsic selection.
+  makeParticle(genome, x, y, energy, lineage) {
+    return {
+      id: this.nextId++,
+      genome,
+      lineage,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      energy,
+      age: 0,
+      gained: 0, // cumulative energy absorbed (for the energy-ROI observable)
+      spent: 0, // cumulative energy paid out (metabolism, movement, writing)
+      h: new Float32Array(genome.hidden), // recurrent state, resets at birth
+      hNext: new Float32Array(genome.hidden),
+    };
+  }
+
+  step() {
+    this.field.step();
+
+    const cfg = this.cfg;
+    const field = this.field;
+    const C = cfg.channels;
+    const sigmoid = (v) => 1 / (1 + Math.exp(-v));
+    const newborns = [];
+
+    for (const p of this.particles) {
+      if (p.energy <= 0) continue;
+
+      // --- 1. Sense the local field cell ---------------------------------
+      const base = field.cell(p.x, p.y);
+      const x = this._x;
+      for (let c = 0; c < C; c++) x[c] = field.data[base + c];
+      x[C] = p.energy / cfg.replicateThreshold; // energy, normalized
+      x[C + 1] = p.vx;
+      x[C + 2] = p.vy;
+
+      // --- 2. Think ------------------------------------------------------
+      const out = forward(p.genome, x, p.h, p.hNext, this._out);
+      const tmp = p.h;
+      p.h = p.hNext;
+      p.hNext = tmp;
+
+      // --- 3. Act: move --------------------------------------------------
+      const ax = Math.tanh(out[OUT.AX]) * cfg.accelScale;
+      const ay = Math.tanh(out[OUT.AY]) * cfg.accelScale;
+      p.vx = (p.vx + ax) * cfg.drag;
+      p.vy = (p.vy + ay) * cfg.drag;
+      const sp = Math.hypot(p.vx, p.vy);
+      if (sp > cfg.maxSpeed) {
+        p.vx = (p.vx / sp) * cfg.maxSpeed;
+        p.vy = (p.vy / sp) * cfg.maxSpeed;
+      }
+      p.x = (p.x + p.vx + cfg.W) % cfg.W;
+      p.y = (p.y + p.vy + cfg.H) % cfg.H;
+
+      // --- 4. Act: absorb ------------------------------------------------
+      const absorb = sigmoid(out[OUT.ABSORB]) * cfg.absorbMax;
+      if (absorb > 0.001) {
+        let gain = 0;
+        const g = p.genome.chemGain;
+        for (let c = 0; c < C; c++) gain += g[c] * field.data[base + c];
+        const inflow = absorb * gain;
+        p.energy += inflow;
+        // Positive intake counts as energy gained; a net-poisonous absorption
+        // (negative chemistry) counts as energy spent, for the ROI observable.
+        if (inflow > 0) p.gained += inflow;
+        else p.spent -= inflow;
+        // Draining the energy channel makes light a depletable resource that
+        // particles compete over indirectly.
+        field.data[base] -= absorb * cfg.absorbDrain * field.data[base];
+        if (field.data[base] < 0) field.data[base] = 0;
+      }
+
+      // --- 5. Act: write a signal into the field (stigmergy) -------------
+      const write = sigmoid(out[OUT.WRITE]);
+      if (write > 0.05) {
+        const amt = write * cfg.writeScale;
+        field.data[base + p.genome.writeChannel] += amt;
+        const wc = write * cfg.writeCost;
+        p.energy -= wc;
+        p.spent += wc;
+      }
+
+      // --- 6. Pay the cost of living ------------------------------------
+      const cost = cfg.metabolic + cfg.moveCost * (ax * ax + ay * ay);
+      p.energy -= cost;
+      p.spent += cost;
+      if (p.energy > cfg.maxEnergy) p.energy = cfg.maxEnergy;
+      p.age++;
+
+      // --- 7. Replicate --------------------------------------------------
+      if (
+        p.energy > cfg.replicateThreshold &&
+        sigmoid(out[OUT.REPLICATE]) > 0.5 &&
+        this.particles.length + newborns.length < cfg.maxPop
+      ) {
+        // The parent chooses how much of its CURRENT energy to invest in the
+        // child (nothing hardcoded). Overhead is a fixed thermodynamic loss of
+        // the split itself. A too-stingy child dies young and a too-generous
+        // split can kill the parent — the energy account punishes both, so the
+        // investment strategy is evolved rather than set by the experimenter.
+        const give = p.energy * sigmoid(out[OUT.SPLIT]);
+        p.energy -= give + cfg.replicateOverhead;
+        const childGenome = mutate(p.genome, this.rng, cfg);
+        const cx = (p.x + this.rng.gauss(0, 2) + cfg.W) % cfg.W;
+        const cy = (p.y + this.rng.gauss(0, 2) + cfg.H) % cfg.H;
+        newborns.push(
+          this.makeParticle(childGenome, cx, cy, give, p.lineage)
+        );
+        this.births++;
+      }
+    }
+
+    // --- 8. Reap the dead, admit the newborns ----------------------------
+    const alive = [];
+    for (const p of this.particles) {
+      if (p.energy > 0) alive.push(p);
+      else this.deaths++;
+    }
+    for (const n of newborns) alive.push(n);
+    this.particles = alive;
+
+    this.tick++;
+  }
+
+  // Rebuild a genome's typed arrays from the plain-object form produced by
+  // serializeGenome() (checkpoints and migrants travel as JSON).
+  deserializeGenome(s) {
+    const f = (arr) => Float32Array.from(arr);
+    const H = s.hidden;
+    // Genomes saved before SPLIT existed have fewer outputs. Pad the output
+    // layer with zero weights/bias so every genome in a world shares the
+    // current output count (the padded SPLIT output starts neutral, sigmoid≈0.5)
+    // and the forward pass never reads a stale slot.
+    const oldO = s.bo.length;
+    let Woh = s.Woh, bo = s.bo;
+    if (oldO < N_OUT) {
+      Woh = Array.from(s.Woh).concat(new Array((N_OUT - oldO) * H).fill(0));
+      bo = Array.from(s.bo).concat(new Array(N_OUT - oldO).fill(0));
+    }
+    return {
+      channels: s.channels,
+      input: s.Wxh.length / H,
+      hidden: H,
+      output: Math.max(oldO, N_OUT),
+      Wxh: f(s.Wxh),
+      Whh: f(s.Whh),
+      bh: f(s.bh),
+      Woh: f(Woh),
+      bo: f(bo),
+      chemGain: f(s.chemGain),
+      writeChannel: s.writeChannel,
+      hue: s.hue,
+      mutationRate: s.mutationRate ?? this.cfg.mutationRate,
+    };
+  }
+
+  // Create a particle from a serialized genome at a random location. Used to
+  // restore a checkpointed population; does NOT count as a birth.
+  spawnGenome(s, energy = this.cfg.startEnergy) {
+    return this.makeParticle(
+      this.deserializeGenome(s),
+      this.rng.next() * this.cfg.W,
+      this.rng.next() * this.cfg.H,
+      energy,
+      this.nextLineage++ // a seeded/migrant genome founds a fresh lineage here
+    );
+  }
+
+  // M3/M4: admit a serialized migrant genome as a new particle with a small
+  // energy gift so it gets a fair chance to establish. Counts as a birth.
+  injectMigrant(s) {
+    if (this.particles.length >= this.cfg.maxPop) return;
+    this.particles.push(this.spawnGenome(s, this.cfg.startEnergy));
+    this.births++;
+  }
+
+  // Living-population count per lineage. The intrinsic energy rule already
+  // decided these shares; we only read them off. Returned map is lineage→count.
+  lineageCounts() {
+    const counts = new Map();
+    for (const p of this.particles) {
+      counts.set(p.lineage, (counts.get(p.lineage) || 0) + 1);
+    }
+    return counts;
+  }
+
+  // The lineage with the most living members, or -1 if the world is empty.
+  dominantLineage() {
+    let best = -1, bestN = -1;
+    for (const [lin, n] of this.lineageCounts()) {
+      if (n > bestN) { bestN = n; best = lin; }
+    }
+    return best;
+  }
+
+  metrics() {
+    let eSum = 0, ageSum = 0, effSum = 0, effN = 0, mutSum = 0;
+    const counts = new Map();
+    for (const p of this.particles) {
+      eSum += p.energy;
+      ageSum += p.age;
+      // Energy ROI: an observable of the energy rule, not a second selector.
+      if (p.spent > 0) { effSum += p.gained / p.spent; effN++; }
+      mutSum += p.genome.mutationRate;
+      counts.set(p.lineage, (counts.get(p.lineage) || 0) + 1);
+    }
+    const n = this.particles.length || 1;
+    let dom = 0;
+    for (const c of counts.values()) if (c > dom) dom = c;
+    return {
+      tick: this.tick,
+      population: this.particles.length,
+      avgEnergy: eSum / n,
+      avgAge: ageSum / n,
+      births: this.births,
+      deaths: this.deaths,
+      efficiency: effN ? effSum / effN : 0, // mean energy ROI
+      lineages: counts.size, // surviving lineage diversity
+      dominantShare: this.particles.length ? dom / this.particles.length : 0,
+      avgMutation: mutSum / n, // evolved mutation rate — watch it track seasons
+      season: this.field.seasonFactor(), // current light multiplier
+    };
+  }
+}
