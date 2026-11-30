@@ -8,7 +8,7 @@ death, replication/mutation, purely intrinsic selection. Target end-state =
 distributed multi-island (Netlify + Supabase) with cross-pollination.
 
 Location: `/home/nah/field-sim/` · static, zero-build, ES modules + Web Worker.
-Not yet a git repo / not yet deployed.
+Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify.
 
 ## Status
 
@@ -163,7 +163,8 @@ Not yet a git repo / not yet deployed.
   the arch. Open design item for later.
 - `netlify.toml` COOP/COEP headers are commented out (unused; would block CDN
   imports). Re-enable with `credentialless` only if/when SharedArrayBuffer lands.
-- Not in git, not deployed — do both when ready (`npx netlify deploy --prod --dir .`).
+- In git (`main` → github.com/justin-harvey/galapa-git); NOT yet deployed —
+  `npx netlify deploy --prod --dir .` when ready.
 
 ## Run / deploy / enable persistence
 
