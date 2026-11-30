@@ -1,0 +1,270 @@
+// Track A — optional WebGPU renderer (M6). Pure browser API, no server, no
+// build step: this is the whole "backend" for the visual upgrade. It renders
+// the SAME lean snapshot the worker already streams (field energy/info channels
+// + per-particle x/y/energy/hue), so the simulation itself is untouched and
+// still runs as CPU JS in the Web Worker. The only win here is visual (GPU
+// instanced particles with additive glow, field sampled as a texture) plus
+// headroom to draw far more points than Canvas 2D.
+//
+// createWebGPURenderer(canvas) resolves to a { render(frame), label } object,
+// or to null on ANY failure (no navigator.gpu, adapter/device request fails,
+// etc.). It requests the adapter + device BEFORE touching the canvas context,
+// so a failed init never locks the canvas out of the Canvas-2D fallback.
+
+const WGSL = /* wgsl */ `
+struct Uniforms {
+  resolution : vec2f,   // canvas pixels
+  grid       : vec2f,   // field cells (W,H)
+};
+
+@group(0) @binding(0) var<uniform> U : Uniforms;
+
+// ---- Field background pass ------------------------------------------------
+@group(0) @binding(1) var<storage, read> energy : array<f32>;
+@group(0) @binding(2) var<storage, read> info   : array<f32>;
+
+struct FieldVSOut {
+  @builtin(position) pos : vec4f,
+  @location(0)       uv  : vec2f,   // 0,0 = top-left
+};
+
+@vertex
+fn vfield(@builtin(vertex_index) vi : u32) -> FieldVSOut {
+  // Fullscreen triangle; no vertex buffer needed.
+  var corners = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  let p = corners[vi];
+  var o : FieldVSOut;
+  o.pos = vec4f(p, 0.0, 1.0);
+  o.uv  = vec2f((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
+  return o;
+}
+
+@fragment
+fn ffield(i : FieldVSOut) -> @location(0) vec4f {
+  let gx = u32(clamp(i.uv.x, 0.0, 0.999) * U.grid.x);
+  let gy = u32(clamp(i.uv.y, 0.0, 0.999) * U.grid.y);
+  let idx = gy * u32(U.grid.x) + gx;
+  // Same color law as the Canvas-2D path: warm = energy, cool = information.
+  let e   = min(1.0, energy[idx] * 0.35);
+  let inf = min(1.0, info[idx] * 0.12);
+  let r = (20.0 + e * 235.0) / 255.0;
+  let g = (15.0 + e * 160.0 + inf * 60.0) / 255.0;
+  let b = (30.0 + inf * 200.0) / 255.0;
+  return vec4f(r, g, b, 1.0);
+}
+
+// ---- Particle pass (instanced, additive glow) -----------------------------
+fn hue2(p : f32, q : f32, t0 : f32) -> f32 {
+  var t = t0;
+  if (t < 0.0) { t = t + 1.0; }
+  if (t > 1.0) { t = t - 1.0; }
+  if (t < 1.0 / 6.0) { return p + (q - p) * 6.0 * t; }
+  if (t < 0.5)       { return q; }
+  if (t < 2.0 / 3.0) { return p + (q - p) * (2.0 / 3.0 - t) * 6.0; }
+  return p;
+}
+
+fn hsl2rgb(hDeg : f32, s : f32, l : f32) -> vec3f {
+  let h = hDeg / 360.0;
+  let q = select(l + s - l * s, l * (1.0 + s), l < 0.5);
+  let p = 2.0 * l - q;
+  return vec3f(hue2(p, q, h + 1.0 / 3.0), hue2(p, q, h), hue2(p, q, h - 1.0 / 3.0));
+}
+
+struct PartVSOut {
+  @builtin(position) pos   : vec4f,
+  @location(0)       local : vec2f,   // [-1,1] within the sprite quad
+  @location(1)       color : vec3f,
+};
+
+@vertex
+fn vpart(@builtin(vertex_index) vi : u32,
+         @location(0) inst : vec4f /* x, y, energy, hue */) -> PartVSOut {
+  var corners = array<vec2f, 4>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0),
+                                vec2f(-1.0, 1.0), vec2f(1.0, 1.0));
+  let c  = corners[vi];
+  let en = inst.z;
+  // Core radius matches the 2D path; sprite is a bit larger so the soft
+  // falloff reads as glow.
+  let rad = clamp(1.0 + en * 0.03, 1.2, 5.0) * 2.4;
+  // Field-space position -> NDC (flip y so row 0 is at the top).
+  let ndc = vec2f(inst.x / U.grid.x * 2.0 - 1.0, 1.0 - inst.y / U.grid.y * 2.0);
+  let off = c * rad / U.resolution * 2.0;
+  var o : PartVSOut;
+  o.pos   = vec4f(ndc + off, 0.0, 1.0);
+  o.local = c;
+  o.color = hsl2rgb(inst.w, 0.85, 0.6);
+  return o;
+}
+
+@fragment
+fn fpart(i : PartVSOut) -> @location(0) vec4f {
+  let d    = length(i.local);
+  let a    = smoothstep(1.0, 0.0, d);     // soft halo
+  let core = smoothstep(0.55, 0.0, d);    // bright center
+  let col  = i.color * (0.35 + core * 0.9);
+  return vec4f(col * a, a);
+}
+`;
+
+export async function createWebGPURenderer(canvas) {
+  try {
+    if (!("gpu" in navigator) || !navigator.gpu) return null;
+
+    // Request adapter + device BEFORE grabbing the canvas context, so a
+    // failure here leaves the canvas free for the Canvas-2D fallback.
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) return null;
+    const device = await adapter.requestDevice();
+    if (!device) return null;
+
+    const ctx = canvas.getContext("webgpu");
+    if (!ctx) return null;
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    ctx.configure({ device, format, alphaMode: "opaque" });
+
+    const module = device.createShaderModule({ code: WGSL });
+
+    const fieldPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vfield" },
+      fragment: { module, entryPoint: "ffield", targets: [{ format }] },
+      primitive: { topology: "triangle-list" },
+    });
+
+    const partPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: {
+        module,
+        entryPoint: "vpart",
+        buffers: [
+          {
+            arrayStride: 16, // x, y, energy, hue
+            stepMode: "instance",
+            attributes: [{ shaderLocation: 0, offset: 0, format: "float32x4" }],
+          },
+        ],
+      },
+      fragment: {
+        module,
+        entryPoint: "fpart",
+        targets: [
+          {
+            format,
+            // Additive blend -> bloom where particles overlap.
+            blend: {
+              color: { srcFactor: "src-alpha", dstFactor: "one", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one", operation: "add" },
+            },
+          },
+        ],
+      },
+      primitive: { topology: "triangle-strip" },
+    });
+
+    const uniformBuf = device.createBuffer({
+      size: 16, // vec2f resolution + vec2f grid
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    // Lazily (re)allocated when the field size or particle count changes.
+    let gridW = 0, gridH = 0;
+    let energyBuf = null, infoBuf = null;
+    let fieldBind = null, partBind = null;
+    let instBuf = null, instCap = 0;
+    let lastRes = [0, 0], lastGrid = [0, 0];
+
+    function ensureField(W, H) {
+      if (W === gridW && H === gridH && energyBuf) return;
+      gridW = W; gridH = H;
+      const bytes = W * H * 4;
+      energyBuf?.destroy();
+      infoBuf?.destroy();
+      energyBuf = device.createBuffer({
+        size: bytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      infoBuf = device.createBuffer({
+        size: bytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      });
+      fieldBind = device.createBindGroup({
+        layout: fieldPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuf } },
+          { binding: 1, resource: { buffer: energyBuf } },
+          { binding: 2, resource: { buffer: infoBuf } },
+        ],
+      });
+    }
+
+    function ensureInstances(nFloats) {
+      if (nFloats <= instCap && instBuf) return;
+      instCap = Math.max(nFloats, 2500 * 4); // grow with headroom
+      instBuf?.destroy();
+      instBuf = device.createBuffer({
+        size: instCap * 4,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+    }
+
+    // Particle pass only needs the uniform block; its own bind group layout.
+    partBind = device.createBindGroup({
+      layout: partPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: uniformBuf } }],
+    });
+
+    function render(frame) {
+      const { W, H, energy, info, parts } = frame;
+      ensureField(W, H);
+
+      const resW = canvas.width, resH = canvas.height;
+      if (resW !== lastRes[0] || resH !== lastRes[1] || W !== lastGrid[0] || H !== lastGrid[1]) {
+        device.queue.writeBuffer(uniformBuf, 0, new Float32Array([resW, resH, W, H]));
+        lastRes = [resW, resH];
+        lastGrid = [W, H];
+      }
+
+      device.queue.writeBuffer(energyBuf, 0, energy);
+      device.queue.writeBuffer(infoBuf, 0, info);
+
+      const n = parts.length / 4;
+      if (n > 0) {
+        ensureInstances(parts.length);
+        device.queue.writeBuffer(instBuf, 0, parts, 0, parts.length);
+      }
+
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [
+          {
+            view: ctx.getCurrentTexture().createView(),
+            clearValue: { r: 0.043, g: 0.051, b: 0.07, a: 1 }, // #0b0d12
+            loadOp: "clear",
+            storeOp: "store",
+          },
+        ],
+      });
+
+      pass.setPipeline(fieldPipeline);
+      pass.setBindGroup(0, fieldBind);
+      pass.draw(3);
+
+      if (n > 0) {
+        pass.setPipeline(partPipeline);
+        pass.setBindGroup(0, partBind);
+        pass.setVertexBuffer(0, instBuf);
+        pass.draw(4, n);
+      }
+
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+    }
+
+    return { render, label: `WebGPU (${adapter.info?.vendor || "gpu"})` };
+  } catch (err) {
+    // Any failure -> null, caller falls back to Canvas 2D.
+    console.warn("WebGPU renderer unavailable, falling back to Canvas 2D:", err);
+    return null;
+  }
+}

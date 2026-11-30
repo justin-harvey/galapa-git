@@ -139,6 +139,37 @@ Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify
   entries (e.g. prune to the best-ROI champions) so the pool doesn't grow
   unbounded and seeding pulls genuinely strong genomes.
 
+## M6 (partial) — WebGPU rendering + genome export (DONE this pass)
+
+- **Track A WebGPU renderer (`src/renderer-webgpu.js`).** Optional GPU renderer
+  of the SAME lean snapshot the worker already streams — sim is untouched, still
+  CPU JS in the Worker. Field drawn as a fullscreen-triangle fragment pass
+  sampling two storage buffers (energy/info) with the identical color law as the
+  2D path; particles as instanced triangle-strip quads with **additive-blend
+  glow**, HSL→RGB in-shader. `createWebGPURenderer(canvas)` requests
+  adapter+device BEFORE touching the canvas context, so any failure returns
+  `null` and `main.js` cleanly falls back to Canvas 2D (`makeCanvas2DRenderer`,
+  the old path, extracted intact). Status line now shows `render <mode>`.
+  - Deliberately NOT Track B: this does not move the sim to the GPU, so it does
+    NOT raise the particle cap (the RNN forward pass + field diffusion in JS is
+    still the gate). It's a visual upgrade + a proof of the static WebGPU
+    pipeline. Track B (compute shaders for field/forward pass) remains the real
+    scale unlock and its own future milestone — blockers: variable per-genome
+    net topology, GPU-side birth/death compaction, counter-based RNG for
+    determinism.
+  - **NOT verified in a real browser / on real GPU** (no browser, no WGSL
+    validator in build env). WGSL reviewed by hand only. User must open the page
+    on a WebGPU-capable browser and confirm: field + glowing particles render,
+    status reads `render WebGPU (...)`, and a non-WebGPU browser still shows
+    `render Canvas 2D`.
+- **Genome export (`Export genomes` button).** Worker `exportGenomes` serializes
+  every living genome (lossless — all weight matrices, chem, write-channel, hue,
+  evolved mutation rate) + the revealed champion + exact `cfg`/seed; main thread
+  downloads it as `<island>-tick<N>-genomes.json`. No backend needed — answers
+  "is a dish's genetic code exportable for examination" for the offline case.
+  (Supabase already persists the same `serializeGenome` JSON in
+  `checkpoints.elites` + `migrants.genome` when creds are set.)
+
 ## Later — M5/M6
 
 - M5: many concurrent islands; genome serialization efficiency (current

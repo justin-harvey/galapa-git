@@ -8,7 +8,7 @@
 // first tick. Persistence runs in the slow `sideTasks` loop, off the hot path.
 
 import { World, DEFAULT_CFG } from "./world.js";
-import { topGenomes, championGenome } from "./checkpoint.js";
+import { topGenomes, championGenome, serializeGenome } from "./checkpoint.js";
 import { createStore } from "./store.js";
 
 let world = new World();
@@ -217,6 +217,19 @@ self.onmessage = (e) => {
       break;
     case "seedFromPool":
       seedFromPool();
+      break;
+    case "exportGenomes":
+      // Dump the dish's full genetic code for offline examination. Lossless:
+      // every living genome serialized, plus the revealed champion and the
+      // exact cfg/seed needed to reproduce the run. No backend required.
+      self.postMessage({
+        type: "genomes",
+        islandId,
+        tick: world.tick,
+        cfg: world.cfg,
+        champion: championGenome(world),
+        genomes: world.particles.map((p) => serializeGenome(p.genome)),
+      });
       break;
     case "reset":
       world = new World({

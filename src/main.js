@@ -4,9 +4,9 @@
 // heavy the sim gets in the worker.
 
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
+import { createWebGPURenderer } from "./renderer-webgpu.js";
 
 const canvas = document.getElementById("view");
-const ctx = canvas.getContext("2d");
 const hud = document.getElementById("hud");
 const status = document.getElementById("status");
 
@@ -31,24 +31,15 @@ worker.postMessage({ type: "init", islandId, supa });
 let frame = null;
 let persist = false;
 let lastSave = "";
+let renderLabel = "booting…";
 
 function setStatus() {
   const mode = persist ? "persistent (Supabase)" : "in-memory only";
   status.innerHTML =
-    `island <b>${islandId}</b> · ${mode}` + (lastSave ? ` · ${lastSave}` : "");
+    `island <b>${islandId}</b> · ${mode} · render <b>${renderLabel}</b>` +
+    (lastSave ? ` · ${lastSave}` : "");
 }
 setStatus();
-
-// Offscreen grid-sized buffer for the field, blitted scaled onto the canvas.
-let buf, bufCtx, img;
-function ensureBuffers(W, H) {
-  if (buf && buf.width === W && buf.height === H) return;
-  buf = document.createElement("canvas");
-  buf.width = W;
-  buf.height = H;
-  bufCtx = buf.getContext("2d");
-  img = bufCtx.createImageData(W, H);
-}
 
 worker.onmessage = (e) => {
   const msg = e.data;
@@ -64,14 +55,27 @@ worker.onmessage = (e) => {
   } else if (msg.type === "log") {
     lastSave = msg.msg;
     setStatus();
+  } else if (msg.type === "genomes") {
+    downloadGenomes(msg);
   }
 };
 
-function render() {
-  if (frame) {
-    const { W, H, energy, info, parts, metrics } = frame;
+// --- Canvas-2D renderer (fallback when WebGPU is unavailable) --------------
+// Same visual law as the WebGPU path: field blitted as a scaled image (warm =
+// energy, cool = information), particles drawn as hue-colored dots.
+function makeCanvas2DRenderer() {
+  const ctx = canvas.getContext("2d");
+  let buf, bufCtx, img;
+  function ensureBuffers(W, H) {
+    if (buf && buf.width === W && buf.height === H) return;
+    buf = document.createElement("canvas");
+    buf.width = W;
+    buf.height = H;
+    bufCtx = buf.getContext("2d");
+    img = bufCtx.createImageData(W, H);
+  }
+  return function render({ W, H, energy, info, parts }) {
     ensureBuffers(W, H);
-
     const px = img.data;
     for (let i = 0; i < W * H; i++) {
       const e = Math.min(1, energy[i] * 0.35);
@@ -96,21 +100,69 @@ function render() {
       ctx.arc(parts[i] * sx, parts[i + 1] * sy, r, 0, Math.PI * 2);
       ctx.fill();
     }
+  };
+}
 
-    hud.innerHTML =
-      `tick <b>${metrics.tick}</b> &nbsp; pop <b>${metrics.population}</b> &nbsp; ` +
-      `avg&nbsp;energy <b>${metrics.avgEnergy.toFixed(1)}</b> &nbsp; ` +
-      `avg&nbsp;age <b>${metrics.avgAge.toFixed(0)}</b><br>` +
-      `births ${metrics.births} &nbsp; deaths ${metrics.deaths} &nbsp; ` +
-      `ROI <b>${(metrics.efficiency ?? 0).toFixed(2)}×</b> &nbsp; ` +
-      `lineages <b>${metrics.lineages ?? 0}</b> &nbsp; ` +
-      `dominant <b>${((metrics.dominantShare ?? 0) * 100).toFixed(0)}%</b><br>` +
-      `mutation <b>${(metrics.avgMutation ?? 0).toFixed(3)}</b> &nbsp; ` +
-      `season <b>${(metrics.season ?? 1).toFixed(2)}×</b>`;
+// Pick the renderer: WebGPU if the device supports it, else Canvas 2D. This is
+// async (adapter/device request), so the render loop no-ops until it resolves.
+let drawFrame = null;
+(async () => {
+  const gpu = await createWebGPURenderer(canvas);
+  if (gpu) {
+    drawFrame = gpu.render;
+    renderLabel = gpu.label;
+  } else {
+    drawFrame = makeCanvas2DRenderer();
+    renderLabel = "Canvas 2D";
+  }
+  setStatus();
+})();
+
+function updateHud(metrics) {
+  hud.innerHTML =
+    `tick <b>${metrics.tick}</b> &nbsp; pop <b>${metrics.population}</b> &nbsp; ` +
+    `avg&nbsp;energy <b>${metrics.avgEnergy.toFixed(1)}</b> &nbsp; ` +
+    `avg&nbsp;age <b>${metrics.avgAge.toFixed(0)}</b><br>` +
+    `births ${metrics.births} &nbsp; deaths ${metrics.deaths} &nbsp; ` +
+    `ROI <b>${(metrics.efficiency ?? 0).toFixed(2)}×</b> &nbsp; ` +
+    `lineages <b>${metrics.lineages ?? 0}</b> &nbsp; ` +
+    `dominant <b>${((metrics.dominantShare ?? 0) * 100).toFixed(0)}%</b><br>` +
+    `mutation <b>${(metrics.avgMutation ?? 0).toFixed(3)}</b> &nbsp; ` +
+    `season <b>${(metrics.season ?? 1).toFixed(2)}×</b>`;
+}
+
+function render() {
+  if (frame && drawFrame) {
+    drawFrame(frame);
+    updateHud(frame.metrics);
   }
   requestAnimationFrame(render);
 }
 render();
+
+// --- Genome export: download this dish's full genetic code as JSON ---------
+function downloadGenomes(msg) {
+  const payload = {
+    island: msg.islandId,
+    tick: msg.tick,
+    exportedAt: new Date().toISOString(),
+    population: msg.genomes.length,
+    cfg: msg.cfg,
+    champion: msg.champion,
+    genomes: msg.genomes,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${msg.islandId}-tick${msg.tick}-genomes.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  lastSave = `exported ${msg.genomes.length} genome(s)`;
+  setStatus();
+}
 
 // --- Controls --------------------------------------------------------------
 document.getElementById("pause").onclick = (e) => {
@@ -126,6 +178,8 @@ document.getElementById("publish").onclick = () =>
   worker.postMessage({ type: "publishChampion" });
 document.getElementById("seed").onclick = () =>
   worker.postMessage({ type: "seedFromPool" });
+document.getElementById("export").onclick = () =>
+  worker.postMessage({ type: "exportGenomes" });
 document.getElementById("speed").oninput = (e) =>
   worker.postMessage({ type: "speed", value: +e.target.value });
 document.getElementById("mut").oninput = (e) => {
