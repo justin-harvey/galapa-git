@@ -55,5 +55,29 @@ export function createStore({ url, key } = {}) {
       if (!res.ok) return [];
       return (await res.json()).map((r) => r.genome);
     },
+
+    // Champion hall of fame: durably preserve a revealed-champion genome with
+    // its observables. Unlike the trickle migrant pool this is the permanent,
+    // ranked record of the strongest genomes any dish has produced.
+    async saveChampion(record) {
+      const res = await fetch(`${base}/champions`, {
+        method: "POST",
+        headers: { ...headers, Prefer: "return=minimal" },
+        body: JSON.stringify(record),
+      });
+      if (!res.ok) throw new Error(`save champion ${res.status}: ${await res.text()}`);
+    },
+
+    // Pull the best-preserved champions, ranked by the ROI the energy economy
+    // revealed — so a fresh dish seeds from genuinely strong genomes, not just
+    // whatever was published most recently. This is the simple, model-faithful
+    // version of the M4 "rank the pool" job (ordering by an observable, no
+    // imposed fitness, no edge function). Returns bare genomes for spawning.
+    async topChampions(limit = 16) {
+      const q = `order=roi.desc.nullslast&limit=${limit}`;
+      const res = await fetch(`${base}/champions?${q}`, { headers });
+      if (!res.ok) return [];
+      return (await res.json()).map((r) => r.genome);
+    },
   };
 }

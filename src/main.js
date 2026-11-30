@@ -34,6 +34,38 @@ let lastSave = "";
 let renderLabel = "booting…";
 let engineLabel = gpuMode ? "GPU compute" : "CPU worker";
 
+// --- Offline champion hall of fame ----------------------------------------
+// Preserve the strongest revealed champions in localStorage so they survive a
+// reload/reset and can reseed a fresh dish with NO backend. The worker posts a
+// full champion record (genome + observables) whenever it preserves one; we
+// keep the top HOF_MAX by revealed ROI, deduped by where/when they arose.
+const HOF_KEY = "championHallOfFame";
+const HOF_MAX = 24;
+
+function loadHallOfFame() {
+  try {
+    const raw = localStorage.getItem(HOF_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeChampion(record) {
+  if (!record || !record.genome) return loadHallOfFame();
+  const hof = loadHallOfFame();
+  const key = (r) => `${r.island_id}:${r.tick}:${r.lineage}`;
+  const seen = new Set(hof.map(key));
+  if (!seen.has(key(record))) hof.push(record);
+  hof.sort((a, b) => (b.roi ?? 0) - (a.roi ?? 0));
+  const trimmed = hof.slice(0, HOF_MAX);
+  try {
+    localStorage.setItem(HOF_KEY, JSON.stringify(trimmed));
+  } catch {}
+  return trimmed;
+}
+
 function setStatus() {
   const mode = persist ? "persistent (Supabase)" : "in-memory only";
   status.innerHTML =
@@ -125,7 +157,10 @@ function runCpuEngine() {
   const worker = new Worker(new URL("./worker.js", import.meta.url), {
     type: "module",
   });
-  worker.postMessage({ type: "init", islandId, supa });
+  // Hand the worker the offline hall of fame so a fresh dish can seed from
+  // preserved champions even with no backend attached.
+  const localChampions = loadHallOfFame().map((r) => r.genome);
+  worker.postMessage({ type: "init", islandId, supa, localChampions });
 
   let frame = null;
 
@@ -142,6 +177,13 @@ function runCpuEngine() {
       setStatus();
     } else if (msg.type === "log") {
       lastSave = msg.msg;
+      setStatus();
+    } else if (msg.type === "champion") {
+      const hof = mergeChampion(msg.record);
+      const best = hof[0];
+      lastSave =
+        `preserved champion · hall of fame ${hof.length}` +
+        (best ? ` · best ROI ${(best.roi ?? 0).toFixed(2)}×` : "");
       setStatus();
     } else if (msg.type === "genomes") {
       downloadGenomes({

@@ -8,7 +8,12 @@
 // first tick. Persistence runs in the slow `sideTasks` loop, off the hot path.
 
 import { World, DEFAULT_CFG } from "./world.js";
-import { topGenomes, championGenome, serializeGenome } from "./checkpoint.js";
+import {
+  topGenomes,
+  championGenome,
+  championRecord,
+  serializeGenome,
+} from "./checkpoint.js";
 import { createStore } from "./store.js";
 
 let world = new World();
@@ -18,6 +23,10 @@ let stepsPerTick = 2; // simulation steps per fixed tick (the "speed" control)
 let store = null;
 let islandId = "island-local";
 let started = false;
+// Genomes handed in at init from the page's offline hall of fame — the final
+// fallback seed pool so a fresh dish starts from preserved champions even with
+// no backend attached.
+let localChampions = [];
 
 const TICK_MS = 1000 / 60; // fixed timestep
 const FRAME_EVERY = 1; // post a render snapshot every N ticks
@@ -82,11 +91,11 @@ async function sideTasks() {
       cfg: world.cfg,
       elites: topGenomes(world, 5),
     });
-    // Export this dish's revealed champion to the shared pool, throttled so the
-    // migrants table isn't flooded. Other dishes seed from it.
+    // Preserve + export this dish's revealed champion, throttled so the tables
+    // aren't flooded. Durable hall-of-fame row + trickle migrant + a copy to the
+    // page for its offline hall of fame.
     if (sideCounter % PUBLISH_EVERY === 0) {
-      const champ = championGenome(world);
-      if (champ) await store.pushMigrants(islandId, [champ]);
+      await preserveChampion();
     }
     // M4 seam (continuous migration, left off by default): pull + inject.
     // const migrants = await store.fetchMigrants(islandId);
@@ -98,31 +107,63 @@ async function sideTasks() {
   }
 }
 
+// --- Champion preservation ------------------------------------------------
+// Compute the revealed champion once and preserve it in every store we have:
+// the durable Supabase hall of fame (ranked, permanent), the trickle migrant
+// pool (back-compat cross-pollination), and the page's offline hall of fame
+// (so it survives with no backend). Returns the record, or null if the dish is
+// empty. Supabase errors never throw out — preservation is best-effort.
+async function preserveChampion() {
+  const record = championRecord(world, islandId);
+  if (!record) return null;
+  // Always hand the page a copy for its offline hall of fame.
+  self.postMessage({ type: "champion", record });
+  if (store) {
+    try {
+      await store.saveChampion(record);
+      await store.pushMigrants(islandId, [record.genome]);
+    } catch (e) {
+      self.postMessage({ type: "log", msg: `preserve failed: ${e.message || e}` });
+    }
+  }
+  return record;
+}
+
+// Seed pool, strongest first: preserved champions ranked by revealed ROI, then
+// the recent migrant trickle, then the page's offline hall of fame. Returns an
+// array of bare serialized genomes (possibly empty).
+async function seedPool(limit = 16) {
+  if (store) {
+    try {
+      const champs = await store.topChampions(limit);
+      if (champs.length) return champs;
+    } catch {}
+    try {
+      const migs = await store.fetchMigrants(islandId, limit);
+      if (migs.length) return migs;
+    } catch {}
+  }
+  return localChampions.slice(0, limit);
+}
+
 // --- Manual cross-pollination (UI buttons) --------------------------------
 async function publishChampion() {
-  if (!store) return;
-  const champ = championGenome(world);
-  if (!champ) return;
-  try {
-    await store.pushMigrants(islandId, [champ]);
-    self.postMessage({ type: "log", msg: "published champion to the pool" });
-  } catch (e) {
-    self.postMessage({ type: "log", msg: `publish failed: ${e.message || e}` });
-  }
+  const record = await preserveChampion();
+  self.postMessage({
+    type: "log",
+    msg: record
+      ? `preserved champion (ROI ${record.roi.toFixed(2)}×, lineage ${record.lineage})`
+      : "no champion yet (empty dish)",
+  });
 }
 
 async function seedFromPool() {
-  if (!store) return;
-  try {
-    const champs = await store.fetchMigrants(islandId, 8);
-    for (const g of champs) world.injectMigrant(g);
-    self.postMessage({
-      type: "log",
-      msg: champs.length ? `injected ${champs.length} champion(s)` : "pool empty",
-    });
-  } catch (e) {
-    self.postMessage({ type: "log", msg: `seed failed: ${e.message || e}` });
-  }
+  const champs = await seedPool(8);
+  for (const g of champs) world.injectMigrant(g);
+  self.postMessage({
+    type: "log",
+    msg: champs.length ? `injected ${champs.length} champion(s)` : "no champions preserved yet",
+  });
 }
 
 // --- Fixed-timestep driver -------------------------------------------------
@@ -155,35 +196,35 @@ function restoreWorld(ck) {
 async function init(msg) {
   islandId = msg.islandId || islandId;
   store = createStore(msg.supa || {});
+  localChampions = Array.isArray(msg.localChampions) ? msg.localChampions : [];
 
-  if (store) {
-    try {
-      const ck = await store.loadLatest(islandId);
-      if (ck) {
-        world = restoreWorld(ck);
+  try {
+    const ck = store ? await store.loadLatest(islandId) : null;
+    if (ck) {
+      world = restoreWorld(ck);
+      self.postMessage({
+        type: "log",
+        msg: `restored ${islandId} @ tick ${ck.tick} · ${(ck.elites || []).length} elites`,
+      });
+    } else {
+      // Fresh dish: seed its whole starting population from preserved champions
+      // (ranked hall of fame → migrant trickle → offline hall of fame) instead
+      // of random noise. Falls back to the random population already created if
+      // nothing is preserved anywhere.
+      const champs = await seedPool(16);
+      if (champs.length) {
+        world.particles = [];
+        for (let i = 0; i < world.cfg.initPop; i++) {
+          world.particles.push(world.spawnGenome(champs[i % champs.length]));
+        }
         self.postMessage({
           type: "log",
-          msg: `restored ${islandId} @ tick ${ck.tick} · ${(ck.elites || []).length} elites`,
+          msg: `seeded ${islandId} from ${champs.length} champion(s)`,
         });
-      } else {
-        // Fresh dish: seed its whole starting population from champions other
-        // dishes have exported, instead of random noise. Falls back to the
-        // random population already created if the pool is empty.
-        const champs = await store.fetchMigrants(islandId, 16);
-        if (champs.length) {
-          world.particles = [];
-          for (let i = 0; i < world.cfg.initPop; i++) {
-            world.particles.push(world.spawnGenome(champs[i % champs.length]));
-          }
-          self.postMessage({
-            type: "log",
-            msg: `seeded ${islandId} from ${champs.length} champion(s)`,
-          });
-        }
       }
-    } catch (e) {
-      self.postMessage({ type: "log", msg: `restore/seed failed: ${e.message || e}` });
     }
+  } catch (e) {
+    self.postMessage({ type: "log", msg: `restore/seed failed: ${e.message || e}` });
   }
 
   self.postMessage({ type: "ready", islandId, persist: !!store });
