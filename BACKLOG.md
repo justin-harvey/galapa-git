@@ -8,7 +8,8 @@ death, replication/mutation, purely intrinsic selection. Target end-state =
 distributed multi-island (Netlify + Supabase) with cross-pollination.
 
 Location: `/home/nah/field-sim/` · static, zero-build, ES modules + Web Worker.
-Git: `main` → github.com/justin-harvey/galapa-git. Not yet deployed to Netlify.
+Git: `main` → github.com/justin-harvey/galapa-git (champion hall of fame +
+on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
 
 ## Status
 
