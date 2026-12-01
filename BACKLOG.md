@@ -19,8 +19,9 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
   never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
   is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
-- **M0 + M1 + M2 DONE. M0/M1 PUSHED (remote `main` head = `692dd13`); M2 committed
-  LOCALLY, not yet pushed** (needs Justin's inline PAT — see push recipe below).
+- **M0 + M1 + M2 DONE + PUSHED. Remote `main` head = `b12d06f`** (M2 feat
+  `0484b64` + survivorship harness `b12d06f`, both on top of `692dd13`). Next
+  session starts clean from here.
   - `72e4e3e` = M4 continuous migration (opt-in) + GPU-failure surfacing.
   - `303a4d0` (M0) = spatial neighbor index, `organismId` on every particle,
     `deserializeGenome` pads `Wxh` input columns, stride-5 parts payload,
