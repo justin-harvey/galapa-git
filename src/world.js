@@ -54,6 +54,24 @@ export const DEFAULT_CFG = {
   // twitchiness. 1 = old instantaneous behavior.
   steerSmooth: 0.2,
 
+  // Adhesion (M1 cohesion). A daughter that chooses to adhere stays bound to
+  // its parent's body by a soft spring toward adhereRest, with short-range
+  // repulsion so cells don't collapse to a point. This force is PASSIVE and
+  // UNCHARGED in M1 (it is not added to the metabolic move cost): the milestone
+  // makes bodies POSSIBLE, not yet profitable — organismal payoff arrives in
+  // M2/M3. The spring is zero for singleton cells, so solitary dynamics are
+  // unchanged. A bonded cell that drifts past adhereRange from ALL its kin has
+  // physically left the body and detaches to its own organism.
+  adhereRest: 3, // equilibrium spacing between bonded cells (grid units)
+  adhereRange: 8, // bond search/break radius (> maxSpeed so a bond survives one
+  // tick of motion; past it a stretched bond snaps and the cell detaches)
+  adhereK: 0.3, // attraction stiffness (accel per grid-unit of over-stretch)
+  adhereRepel: 2, // below this spacing bonded cells push apart
+  adhereRepelK: 0.6, // repulsion stiffness
+  adhereDamp: 0.3, // spring-damper: fraction of relative velocity along the bond
+  // cancelled per tick, so kin stop flying apart (without it maxSpeed snaps bonds)
+  adhereMax: 1.5, // clamp on total adhesion accel applied per cell per tick
+
   // Reproduction
   replicateThreshold: 100, // surplus needed before a split is even attempted
   replicateOverhead: 12, // thermodynamic cost of a split (child amount is evolved)
@@ -97,25 +115,34 @@ export class World {
     this._out = new Float32Array(N_OUT);
 
     // Spatial hash for neighbor queries, rebuilt each step before the particle
-    // loop. Nothing reads it yet in M0 (dynamics are unchanged and verified
-    // identical); M1 adhesion is its first consumer, then M2 signaling/sharing.
+    // loop. Used by neighborsOf(); M2 signaling/sharing is its first consumer.
     this._grid = new Map();
     this._nbrScratch = [];
+    // organismId -> array of its living members, rebuilt alongside the grid.
+    // Adhesion is an intra-body operation (bodies are small), so the spring pass
+    // iterates a cell's own body directly instead of doing a wide spatial scan —
+    // that keeps it cheap even when most of the population is multicellular.
+    this._orgMembers = new Map();
   }
 
-  // Bucket every living particle by its integer field cell. O(n), cheap: at
-  // maxPop 2500 over a 128x128 grid buckets stay tiny, so a neighborhood scan
-  // in neighborsOf() touches only a handful of cells.
+  // Bucket every living particle by its integer field cell AND group it by
+  // organism. O(n), cheap: at maxPop 2500 over a 128x128 grid buckets stay tiny,
+  // and bodies are small, so both structures stay light.
   buildNeighborIndex() {
     const W = this.cfg.W;
     const grid = this._grid;
+    const members = this._orgMembers;
     grid.clear();
+    members.clear();
     for (const p of this.particles) {
       if (p.energy <= 0) continue;
       const key = (p.y | 0) * W + (p.x | 0);
       let b = grid.get(key);
       if (!b) { b = []; grid.set(key, b); }
       b.push(p);
+      let m = members.get(p.organismId);
+      if (!m) { m = []; members.set(p.organismId, m); }
+      m.push(p);
     }
   }
 
@@ -225,6 +252,43 @@ export class World {
       const ax = p.ax, ay = p.ay;
       p.vx = (p.vx + ax) * cfg.drag;
       p.vy = (p.vy + ay) * cfg.drag;
+
+      // --- 3b. Adhesion: a soft spring binding same-organism kin ----------
+      // Passive and UNCHARGED (not folded into the metabolic move cost), and
+      // skipped entirely for singletons, so solitary motion is unchanged. A
+      // bonded cell out of range of every body-mate has left the body → it
+      // detaches. Iterates the cell's own body (small) rather than a spatial
+      // scan, so cost stays low even when most of the population is clustered.
+      const body = this._orgMembers.get(p.organismId);
+      if (body !== undefined && body.length > 1) {
+        let sxx = 0, syy = 0, foundKin = false;
+        for (const q of body) {
+          if (q === p) continue;
+          let dx = q.x - p.x;
+          if (dx > cfg.W / 2) dx -= cfg.W; else if (dx < -cfg.W / 2) dx += cfg.W;
+          let dy = q.y - p.y;
+          if (dy > cfg.H / 2) dy -= cfg.H; else if (dy < -cfg.H / 2) dy += cfg.H;
+          const d = Math.sqrt(dx * dx + dy * dy); // hot path: sqrt beats hypot
+          if (d < 1e-4 || d > cfg.adhereRange) continue; // unbonded beyond range
+          foundKin = true;
+          const ux = dx / d, uy = dy / d;
+          let f = 0;
+          if (d > cfg.adhereRest) f = cfg.adhereK * (d - cfg.adhereRest); // pull in
+          else if (d < cfg.adhereRepel) f = -cfg.adhereRepelK * (cfg.adhereRepel - d); // push off
+          // Spring-damper: cancel the part of the relative velocity along the
+          // bond, so bonded kin settle together instead of oscillating/escaping.
+          const relv = (q.vx - p.vx) * ux + (q.vy - p.vy) * uy;
+          const fd = cfg.adhereDamp * relv;
+          sxx += (f + fd) * ux;
+          syy += (f + fd) * uy;
+        }
+        const am = Math.sqrt(sxx * sxx + syy * syy);
+        if (am > cfg.adhereMax) { sxx = (sxx / am) * cfg.adhereMax; syy = (syy / am) * cfg.adhereMax; }
+        p.vx += sxx;
+        p.vy += syy;
+        if (!foundKin) p.organismId = p.id; // stretched past range: leave the body
+      }
+
       const sp = Math.hypot(p.vx, p.vy);
       if (sp > cfg.maxSpeed) {
         p.vx = (p.vx / sp) * cfg.maxSpeed;
@@ -282,10 +346,23 @@ export class World {
         const give = p.energy * sigmoid(out[OUT.SPLIT]);
         p.energy -= give + cfg.replicateOverhead;
         const childGenome = mutate(p.genome, this.rng, cfg);
-        const cx = (p.x + this.rng.gauss(0, 2) + cfg.W) % cfg.W;
-        const cy = (p.y + this.rng.gauss(0, 2) + cfg.H) % cfg.H;
+        // ADHERE decides the daughter's fate: stay bound to the parent's body
+        // (inherit organismId, spawn at ~rest distance so the spring starts near
+        // equilibrium) or bud off as a free disperser (new organism, Gaussian
+        // scatter = pre-M1 behavior). Evolved per the parent's controller.
+        let cx, cy, childOrg;
+        if (sigmoid(out[OUT.ADHERE]) > 0.5) {
+          const ang = this.rng.next() * Math.PI * 2;
+          cx = (p.x + Math.cos(ang) * cfg.adhereRest + cfg.W) % cfg.W;
+          cy = (p.y + Math.sin(ang) * cfg.adhereRest + cfg.H) % cfg.H;
+          childOrg = p.organismId;
+        } else {
+          cx = (p.x + this.rng.gauss(0, 2) + cfg.W) % cfg.W;
+          cy = (p.y + this.rng.gauss(0, 2) + cfg.H) % cfg.H;
+          childOrg = undefined; // makeParticle defaults to the child's own id
+        }
         newborns.push(
-          this.makeParticle(childGenome, cx, cy, give, p.lineage)
+          this.makeParticle(childGenome, cx, cy, give, p.lineage, childOrg)
         );
         this.births++;
       }
@@ -392,6 +469,7 @@ export class World {
   metrics() {
     let eSum = 0, ageSum = 0, effSum = 0, effN = 0, mutSum = 0;
     const counts = new Map();
+    const orgs = new Map(); // organismId -> member count (body sizes)
     for (const p of this.particles) {
       eSum += p.energy;
       ageSum += p.age;
@@ -399,10 +477,16 @@ export class World {
       if (p.spent > 0) { effSum += p.gained / p.spent; effN++; }
       mutSum += p.genome.mutationRate;
       counts.set(p.lineage, (counts.get(p.lineage) || 0) + 1);
+      orgs.set(p.organismId, (orgs.get(p.organismId) || 0) + 1);
     }
     const n = this.particles.length || 1;
     let dom = 0;
     for (const c of counts.values()) if (c > dom) dom = c;
+    // Organism-level observables (M1): bodies = distinct organismId groups.
+    // meanClusterSize rising above 1 is the revealed signature of cohesion;
+    // these are observables of the adhesion rule, not selectors.
+    let maxC = 0, multiCell = 0;
+    for (const c of orgs.values()) { if (c > maxC) maxC = c; if (c > 1) multiCell += c; }
     return {
       tick: this.tick,
       population: this.particles.length,
@@ -415,6 +499,10 @@ export class World {
       dominantShare: this.particles.length ? dom / this.particles.length : 0,
       avgMutation: mutSum / n, // evolved mutation rate — watch it track seasons
       season: this.field.seasonFactor(), // current light multiplier
+      organisms: orgs.size, // distinct bodies (singletons + clusters)
+      meanClusterSize: this.particles.length / orgs.size, // avg body size
+      maxClusterSize: maxC, // largest body
+      multicellShare: this.particles.length ? multiCell / this.particles.length : 0,
     };
   }
 }

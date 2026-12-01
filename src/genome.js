@@ -8,8 +8,11 @@
 // Output indices produced by the controller each tick. SPLIT is the fraction
 // of the parent's current energy handed to a child on replication — the parent
 // decides it, so brood size / investment is evolved, not an experimenter knob.
-export const OUT = { AX: 0, AY: 1, ABSORB: 2, WRITE: 3, REPLICATE: 4, SPLIT: 5 };
-export const N_OUT = 6;
+// ADHERE (M1): at replication, >0.5 keeps the daughter bound to the parent's
+// body (shared organismId, spring-held); ≤0.5 buds it off as a free disperser.
+// Padded genomes (pre-ADHERE) start at 0 ⇒ sigmoid 0.5 ⇒ bud = old behavior.
+export const OUT = { AX: 0, AY: 1, ABSORB: 2, WRITE: 3, REPLICATE: 4, SPLIT: 5, ADHERE: 6 };
+export const N_OUT = 7;
 
 // Input layout fed to the RNN each tick:
 //   [ field[0..C-1] at the particle's cell, energyNorm, vx, vy ]

@@ -83,7 +83,11 @@ function updateHud(metrics) {
     `lineages <b>${metrics.lineages ?? 0}</b> &nbsp; ` +
     `dominant <b>${((metrics.dominantShare ?? 0) * 100).toFixed(0)}%</b><br>` +
     `mutation <b>${(metrics.avgMutation ?? 0).toFixed(3)}</b> &nbsp; ` +
-    `season <b>${(metrics.season ?? 1).toFixed(2)}×</b>`;
+    `season <b>${(metrics.season ?? 1).toFixed(2)}×</b><br>` +
+    `bodies <b>${metrics.organisms ?? metrics.population}</b> &nbsp; ` +
+    `mean&nbsp;size <b>${(metrics.meanClusterSize ?? 1).toFixed(2)}</b> &nbsp; ` +
+    `max&nbsp;size <b>${metrics.maxClusterSize ?? 1}</b> &nbsp; ` +
+    `multicell <b>${((metrics.multicellShare ?? 0) * 100).toFixed(0)}%</b>`;
 }
 
 // Download a normalized genome dump as JSON.
@@ -278,6 +282,37 @@ function makeCanvas2DRenderer() {
 
     const sx = canvas.width / W;
     const sy = canvas.height / H;
+
+    // Intercellular tethers (M1): group cells by organismId and link members
+    // that are close in the field, so a body reads as a connected cluster. Only
+    // short links are drawn (a squared cutoff) so a cell that wrapped the torus
+    // or detached isn't joined by a spurious line across the canvas. Clusters
+    // are small in M1, so the per-cluster pairwise cost stays cheap.
+    const clusters = new Map();
+    for (let i = 0; i < parts.length; i += 5) {
+      const org = parts[i + 4];
+      let arr = clusters.get(org);
+      if (!arr) { arr = []; clusters.set(org, arr); }
+      arr.push(i);
+    }
+    ctx.lineWidth = 0.75;
+    const LINK2 = 36; // (6 grid units)^2 — longer = treat as unbonded
+    for (const arr of clusters.values()) {
+      if (arr.length < 2) continue;
+      for (let a = 0; a < arr.length; a++) {
+        for (let b = a + 1; b < arr.length; b++) {
+          const ia = arr[a], ib = arr[b];
+          const dx = parts[ia] - parts[ib], dy = parts[ia + 1] - parts[ib + 1];
+          if (dx * dx + dy * dy > LINK2) continue;
+          ctx.strokeStyle = `hsla(${parts[ia + 3] | 0} 40% 62% / 0.3)`;
+          ctx.beginPath();
+          ctx.moveTo(parts[ia] * sx, parts[ia + 1] * sy);
+          ctx.lineTo(parts[ib] * sx, parts[ib + 1] * sy);
+          ctx.stroke();
+        }
+      }
+    }
+
     // Cells, not neon dots: a translucent muted cytoplasm, a soft membrane rim,
     // and a faint nucleus. Lineage hue is kept (that's how lineages read) but
     // desaturated so the scene looks like cells under a scope, not a cartoon.

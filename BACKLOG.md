@@ -19,20 +19,31 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
   never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
   is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
-- **M0 DONE (local, UNPUSHED), 2 commits on top of pushed `4d8e08d`:**
-  - `72e4e3e` = M4 continuous migration (opt-in) + GPU-failure surfacing (the
-    previously-uncommitted 5-file working set).
-  - M0 commit = `src/world.js` spatial neighbor index (`buildNeighborIndex` +
-    `neighborsOf`, built each step, no consumer yet), `organismId` on every
-    particle (=own id until M1), `deserializeGenome` now pads `Wxh` input
-    columns too (symmetric with the existing output padding), stride-5 parts
-    payload (`+organismId`) across `worker.js` / canvas / WebGPU renderers,
-    `MULTICELLULARITY-PLAN.md`.
-  - **Verified:** A/B vs pre-M0 `world.js` at seed 12345 / 1500 steps is
-    byte-identical on every dynamics metric (pop 2500, births 3130, deaths 930,
-    lineages 49, avgEnergy & efficiency to 6 dp) — M0 is dynamics-neutral.
-    Padding proven on a simulated narrow old genome (9→11 inputs, 5→6 outputs,
-    old weights kept, new slots zero, forward finite). All 6 files parse.
+- **M0 + M1 DONE (local, UNPUSHED), 3 commits on top of pushed `4d8e08d`:**
+  - `72e4e3e` = M4 continuous migration (opt-in) + GPU-failure surfacing.
+  - `303a4d0` (M0) = spatial neighbor index, `organismId` on every particle,
+    `deserializeGenome` pads `Wxh` input columns, stride-5 parts payload,
+    `MULTICELLULARITY-PLAN.md`. A/B vs pre-M0 = byte-identical (dynamics-neutral).
+  - **M1 (cohesion) commit** = `OUT.ADHERE` (N_OUT 6→7); spring-DAMPER adhesion
+    binding same-organism kin (`world.js` step 3b) — PASSIVE + UNCHARGED (not in
+    the move cost) and skipped for singletons, so solitary motion is unchanged;
+    adhering daughters inherit the parent's `organismId` (buds get a fresh one);
+    a cell out of range of all body-mates detaches. `_orgMembers` grouping (not a
+    spatial scan) keeps it cheap. Metrics `organisms`/`meanClusterSize`/
+    `maxClusterSize`/`multicellShare` + HUD line + canvas-renderer tethers.
+  - **Verified:** cohesion emerges and PERSISTS — seed 12345 holds mean≈2.0 /
+    max≈80 / 67% multicell across 2500 steps at pop 2500; seed 99 → mean 1.33 /
+    max 158. Perf: 22.8 ms/step vs 22.4 M0 baseline (<2% overhead, NO cliff —
+    the `hypot`→`sqrt` swap removed it). Old 6-output checkpoint restores into
+    the N_OUT=7 world with ADHERE padded to 0 (= buds, old behavior).
+- **Key design notes for M1:** adhesion is a spring-DAMPER, not a bare spring —
+  without the damping term `maxSpeed`(3) snaps bonds inside one tick (that was
+  the first failed attempt, mean stuck at 1.0). `adhereRange` 8 > maxSpeed so a
+  bond survives a tick of motion. Deviation from plan's "fold into ax/ay": the
+  spring is applied to VELOCITY post-controller (uncharged), honoring the M1
+  "costs nothing" guardrail and keeping singletons identical. Tethers are
+  canvas-renderer only; WebGPU tether lines are deferred to M4 (clusters are
+  still visible as physically-tight groups + the HUD `meanClusterSize`).
 - **PUSH still needed** (I don't hold a PAT). Header-form recipe (plain
   inline-token URL FAILS on GitHub's redirect):
   ```
@@ -40,11 +51,12 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   git -c http.extraheader="Authorization: Basic $AUTH" \
       push https://github.com/justin-harvey/galapa-git.git main
   ```
-- **NEXT = M1 (cohesion):** `OUT.ADHERE` (N_OUT 6→7), kin springs via
-  `neighborsOf` folded into `ax/ay` pre-inertia, adhering daughters inherit
-  `organismId`, `organisms`/`meanClusterSize`/`maxClusterSize` metrics
-  (union-find), tethers in the canvas renderer. Open calls at the bottom of the
-  plan (adhesion-force home, M3 regime, sharing gate) — pick before M3.
+- **NEXT = M2 (coupling & division of labor):** extend `inputSize` with
+  attached-kin summaries (bonded count, mean neighbor energy, a juxtacrine
+  signal) computed from `_orgMembers`; lossy/capped energy sharing across bonds;
+  watch for emergent specialization. The M0 `Wxh` padding already lets the wider
+  input load old genomes. Open calls at the bottom of the plan (M3 regime,
+  sharing gate) — pick the sharing gate before building M2.
 - **GPU still fails in the user's Brave/Firefox** even after earlier fixes. The
   reason is now shown on-page: load `?engine=gpu` there and read the status line
   (`CPU worker (GPU failed: <reason>)`) / console.warn — grab that string to
