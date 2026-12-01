@@ -84,14 +84,32 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
     ~46% multicell, max body 79, roleDispersion ~0.03–0.05 (peak 0.053), ROI ~4×.
     Perf 26.6 ms/step vs M1's 22.8 (~16% from the kin-summary + sharing scans —
     additive, NOT a cliff; bodies are small so the extra body-walks are cheap).
-- **M2 go/no-go — PARTIAL.** `roleDispersion > 0` ✅ and multicell persists ✅,
-  but the plan's second clause ("bonded clusters outlive matched singletons") is
-  NOT yet measured — verify-m2 only asserts dispersion + persistence. That
-  survivorship comparison and the chemGain/behavior-variance cut are the honest
-  remaining M2 verification; worth a dedicated harness before leaning on M2's
-  result. (Also: role dispersion is modest and roughly flat across seasons, as
-  expected — M2 makes bodies *viable*, M3's reproduction change is what should
-  make them *win*.)
+- **M2 go/no-go — MEASURED (`verify-m2-survivorship.mjs`, 5000 steps @ seed
+  12345, two A/B runs ~4min total). The plan had TWO clauses; one MET, one NOT —
+  recorded honestly, do not overclaim "division of labor."**
+  - Harness recovers completed lifespans from OUTSIDE (watches particle ids
+    appear/vanish across steps) so `world.js` stays the clean reference; bins each
+    dead cell by whether it was bonded ≥50% of its observed life; also runs an
+    A/B isolating the *sharing* mechanic (shareMax 0 vs 0.1 — both regimes still
+    form bodies + sense/signal, only energy transfer differs) and a shuffled-null
+    check on roleDispersion.
+  - **Clause (b) "clusters outlive matched singletons" — MET.** Sharing ON:
+    multicell cells mean age-at-death **626.9 vs 376.7** singleton (+66%, n=241
+    multicell / 636 singleton). Sharing ON sustains MORE multicellularity than OFF
+    (**46.1% vs 41.2%** steady-state) and ~doubles absolute lifespans across the
+    board — so coupling causally buffers survival. _Caveat: the ≥50%-bonded
+    binning carries survivorship bias (long-lived cells have more time to bond),
+    so the within-run age gap over-reads; the OFF→ON multicell-share delta is the
+    cleaner causal signal and it's positive + deterministic at matched seed._
+  - **Clause (a) "within-body behavior variance > population baseline" — NOT MET.**
+    roleDispersion OBS **< NULL** in both regimes (ON: 0.0317 vs shuffled-null
+    0.1278, ratio 0.25). Cells in a body behave MORE ALIKE than chance ⇒ bodies
+    currently **COORDINATE (uniform behavior)**, they do NOT yet **DIVIDE LABOR
+    (differentiate)**. This is the expected pre-M3 state: with no organismal
+    reproduction economics there's no pressure for a cell to specialize at its own
+    expense for the body. So M2 delivered cohesion + coupling + a real survival
+    benefit + behavioral coordination — NOT emergent role-splitting. Division of
+    labor is squarely M3's job.
 - **NEXT = M3 (shift selection to organismal fitness).** The crux: adhesion +
   sharing alone still let cheaters win; change the reproduction economics so
   cooperative bodies out-reproduce greedy singletons via the energy account.
