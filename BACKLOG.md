@@ -19,12 +19,12 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
   never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
   is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
-- **M0 + M1 + M2 DONE + PUSHED (remote `main` head = `b12d06f`). M3 DONE (local,
-  pending push — see commit/push step below).** M2 = M2 feat `0484b64` +
-  survivorship harness `b12d06f`, both on top of `692dd13`.
-- **M3 (organismal fitness) — DONE, built BOTH regimes behind `cfg` knobs
-  (default off), data picked the winner.** `OUT.BUD` added (N_OUT 9→**10**;
-  GPU still loads, reads N_OUT dynamically, frozen at M5). What shipped:
+- **M0 + M1 + M2 + M3 DONE + PUSHED. Remote `main` head = `c54d1de`** (M3 feat).
+  M2 = `0484b64` + survivorship `b12d06f`; M3 = `c54d1de`, all on top of
+  `692dd13`. Next session starts clean from here; NEXT = M4 ∥ M5 (below).
+- **M3 (organismal fitness) — DONE + PUSHED (`c54d1de`), built BOTH regimes behind
+  `cfg` knobs (default off), data picked the winner.** `OUT.BUD` added (N_OUT
+  9→**10**; GPU still loads, reads N_OUT dynamically, frozen at M5). What shipped:
   - **Regime (a) budding / propagule release (`budEnabled`, default off).** New
     post-loop **step 7c**: a multicellular body releases ONE free disperser when
     its POOLED (cluster-summed) energy clears `budThreshold` (400) AND members'
