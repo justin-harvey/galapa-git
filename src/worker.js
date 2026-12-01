@@ -42,14 +42,18 @@ function postFrame() {
   const { W, H, channels: C } = world.cfg;
   const n = world.particles.length;
 
-  const parts = new Float32Array(n * 4); // x, y, energy, hue per particle
+  // Stride 5: x, y, energy, hue, organismId. organismId lets the renderer draw
+  // intercellular tethers / cluster outlines for bonded cells sharing a body
+  // (M1+); in M0 every cell is its own singleton so it just equals the cell id.
+  const parts = new Float32Array(n * 5);
   for (let i = 0; i < n; i++) {
     const p = world.particles[i];
-    const o = i * 4;
+    const o = i * 5;
     parts[o] = p.x;
     parts[o + 1] = p.y;
     parts[o + 2] = p.energy;
     parts[o + 3] = p.genome.hue;
+    parts[o + 4] = p.organismId;
   }
 
   const energy = new Float32Array(W * H);

@@ -149,7 +149,7 @@ export async function createWebGPURenderer(canvas) {
         entryPoint: "vpart",
         buffers: [
           {
-            arrayStride: 16, // x, y, energy, hue
+            arrayStride: 20, // x, y, energy, hue, organismId (last ignored by shader)
             stepMode: "instance",
             attributes: [{ shaderLocation: 0, offset: 0, format: "float32x4" }],
           },
@@ -211,7 +211,7 @@ export async function createWebGPURenderer(canvas) {
 
     function ensureInstances(nFloats) {
       if (nFloats <= instCap && instBuf) return;
-      instCap = Math.max(nFloats, 2500 * 4); // grow with headroom
+      instCap = Math.max(nFloats, 2500 * 5); // grow with headroom (stride-5 parts)
       instBuf?.destroy();
       instBuf = device.createBuffer({
         size: instCap * 4,
@@ -239,7 +239,7 @@ export async function createWebGPURenderer(canvas) {
       device.queue.writeBuffer(energyBuf, 0, energy);
       device.queue.writeBuffer(infoBuf, 0, info);
 
-      const n = parts.length / 4;
+      const n = parts.length / 5;
       if (n > 0) {
         ensureInstances(parts.length);
         device.queue.writeBuffer(instBuf, 0, parts, 0, parts.length);

@@ -13,6 +13,13 @@
 //
 // See ./sim.wgsl.js for the two documented model deltas vs. the CPU reference
 // (simultaneous field update, per-particle counter-based RNG).
+//
+// ⚠ FROZEN at the single-cell model for the multicellularity track (plan M1–M5).
+// Adhesion, attached-kin inputs, energy sharing, and organism-level
+// reproduction are built on the CPU engine first, which is the reference. Do
+// NOT port those piecemeal here — a GPU neighbor index + the full parity port
+// is milestone M6. Until then ?engine=gpu runs ONLY the single-cell rules, so
+// multicellular runs must use the CPU engine. (M1 adds the runtime notice.)
 
 import { DEFAULT_CFG } from "../world.js";
 import { randomGenome, inputSize, N_OUT } from "../genome.js";

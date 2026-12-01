@@ -95,6 +95,57 @@ export class World {
     const I = inputSize(this.cfg.channels);
     this._x = new Float32Array(I);
     this._out = new Float32Array(N_OUT);
+
+    // Spatial hash for neighbor queries, rebuilt each step before the particle
+    // loop. Nothing reads it yet in M0 (dynamics are unchanged and verified
+    // identical); M1 adhesion is its first consumer, then M2 signaling/sharing.
+    this._grid = new Map();
+    this._nbrScratch = [];
+  }
+
+  // Bucket every living particle by its integer field cell. O(n), cheap: at
+  // maxPop 2500 over a 128x128 grid buckets stay tiny, so a neighborhood scan
+  // in neighborsOf() touches only a handful of cells.
+  buildNeighborIndex() {
+    const W = this.cfg.W;
+    const grid = this._grid;
+    grid.clear();
+    for (const p of this.particles) {
+      if (p.energy <= 0) continue;
+      const key = (p.y | 0) * W + (p.x | 0);
+      let b = grid.get(key);
+      if (!b) { b = []; grid.set(key, b); }
+      b.push(p);
+    }
+  }
+
+  // Living particles within `radius` grid units of (x,y), using a toroidal
+  // (wrapping) distance so the field's wrap-around edges are respected — matches
+  // how step() wraps motion. Scans the ceil(radius) bucket ring around the cell.
+  // Writes into (and returns) a reused scratch array; copy it if you need to
+  // keep the result across calls. For M1+ cohesion/signaling.
+  neighborsOf(x, y, radius, out = this._nbrScratch) {
+    out.length = 0;
+    const W = this.cfg.W, H = this.cfg.H;
+    const r = Math.max(1, Math.ceil(radius));
+    const r2 = radius * radius;
+    const cx = x | 0, cy = y | 0;
+    for (let dy = -r; dy <= r; dy++) {
+      const gy = ((cy + dy) % H + H) % H;
+      for (let dx = -r; dx <= r; dx++) {
+        const gx = ((cx + dx) % W + W) % W;
+        const b = this._grid.get(gy * W + gx);
+        if (!b) continue;
+        for (const q of b) {
+          let ddx = q.x - x;
+          if (ddx > W / 2) ddx -= W; else if (ddx < -W / 2) ddx += W;
+          let ddy = q.y - y;
+          if (ddy > H / 2) ddy -= H; else if (ddy < -H / 2) ddy += H;
+          if (ddx * ddx + ddy * ddy <= r2) out.push(q);
+        }
+      }
+    }
+    return out;
   }
 
   spawnRandom() {
@@ -110,11 +161,17 @@ export class World {
 
   // lineage: the founding ancestor's id. Children inherit it, so lineage size
   // in the living population is the revealed result of intrinsic selection.
-  makeParticle(genome, x, y, energy, lineage) {
+  // organismId: the body a cell currently belongs to. Orthogonal to lineage
+  // (lineage = ancestry, organism = current attached cluster). In M0 every cell
+  // is its own singleton organism (organismId = its own id); M1 lets an adhering
+  // daughter inherit its parent's organismId so bound bodies share one.
+  makeParticle(genome, x, y, energy, lineage, organismId) {
+    const id = this.nextId++;
     return {
-      id: this.nextId++,
+      id,
       genome,
       lineage,
+      organismId: organismId ?? id,
       x,
       y,
       vx: 0,
@@ -132,6 +189,7 @@ export class World {
 
   step() {
     this.field.step();
+    this.buildNeighborIndex();
 
     const cfg = this.cfg;
     const field = this.field;
@@ -260,12 +318,27 @@ export class World {
       Woh = Array.from(s.Woh).concat(new Array((N_OUT - oldO) * H).fill(0));
       bo = Array.from(s.bo).concat(new Array(N_OUT - oldO).fill(0));
     }
+    // Symmetric story on the INPUT side: when a later milestone widens the input
+    // layout (M2 adds attached-kin summaries to inputSize), older genomes carry
+    // a narrower Wxh. Wxh is row-major [H rows x oldI cols] (see forward()), so
+    // grow each row to the current input width with zero weights — a loaded old
+    // cell ignores the new inputs until mutation wires them, exactly like SPLIT.
+    const newI = inputSize(s.channels);
+    const oldI = s.Wxh.length / H;
+    let Wxh = s.Wxh;
+    if (oldI < newI) {
+      const grown = new Array(H * newI).fill(0);
+      for (let j = 0; j < H; j++)
+        for (let i = 0; i < oldI; i++)
+          grown[j * newI + i] = s.Wxh[j * oldI + i];
+      Wxh = grown;
+    }
     return {
       channels: s.channels,
-      input: s.Wxh.length / H,
+      input: Math.max(oldI, newI),
       hidden: H,
       output: Math.max(oldO, N_OUT),
-      Wxh: f(s.Wxh),
+      Wxh: f(Wxh),
       Whh: f(s.Whh),
       bh: f(s.bh),
       Woh: f(Woh),

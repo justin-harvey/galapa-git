@@ -13,23 +13,43 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
 
 ## ⏯ Resume here (next session)
 
-- **Pushed head = `4d8e08d`** (Brave/Firefox 8-buffer GPU fix + render legibility
-  + steering parity). **This session's work is UNCOMMITTED working-tree changes**
-  in 5 files: `BACKLOG.md`, `index.html`, `src/gpu/engine.js`, `src/main.js`,
-  `src/worker.js` = M4 continuous migration (opt-in) + GPU-failure surfacing.
-  Verified (parse + `verify-gpu.mjs` on Intel: GPU live, CPU persists). **First
-  action: review the diff, commit, push.** Push recipe (plain inline-token URL
-  FAILS on GitHub's redirect — use the header form):
+- **MULTICELLULARITY TRACK STARTED.** Full milestone plan =
+  `MULTICELLULARITY-PLAN.md` (M0 plumbing → M1 cohesion → M2 coupling → M3
+  organismal selection → M4 legibility → M5 seasonal test → M6 GPU parity).
+  Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
+  never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
+  is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
+- **M0 DONE (local, UNPUSHED), 2 commits on top of pushed `4d8e08d`:**
+  - `72e4e3e` = M4 continuous migration (opt-in) + GPU-failure surfacing (the
+    previously-uncommitted 5-file working set).
+  - M0 commit = `src/world.js` spatial neighbor index (`buildNeighborIndex` +
+    `neighborsOf`, built each step, no consumer yet), `organismId` on every
+    particle (=own id until M1), `deserializeGenome` now pads `Wxh` input
+    columns too (symmetric with the existing output padding), stride-5 parts
+    payload (`+organismId`) across `worker.js` / canvas / WebGPU renderers,
+    `MULTICELLULARITY-PLAN.md`.
+  - **Verified:** A/B vs pre-M0 `world.js` at seed 12345 / 1500 steps is
+    byte-identical on every dynamics metric (pop 2500, births 3130, deaths 930,
+    lineages 49, avgEnergy & efficiency to 6 dp) — M0 is dynamics-neutral.
+    Padding proven on a simulated narrow old genome (9→11 inputs, 5→6 outputs,
+    old weights kept, new slots zero, forward finite). All 6 files parse.
+- **PUSH still needed** (I don't hold a PAT). Header-form recipe (plain
+  inline-token URL FAILS on GitHub's redirect):
   ```
   AUTH=$(printf 'x-access-token:<PAT>' | base64 -w0)
   git -c http.extraheader="Authorization: Basic $AUTH" \
       push https://github.com/justin-harvey/galapa-git.git main
   ```
-- **GPU still fails in the user's Brave/Firefox** even after the fixes. The
+- **NEXT = M1 (cohesion):** `OUT.ADHERE` (N_OUT 6→7), kin springs via
+  `neighborsOf` folded into `ax/ay` pre-inertia, adhering daughters inherit
+  `organismId`, `organisms`/`meanClusterSize`/`maxClusterSize` metrics
+  (union-find), tethers in the canvas renderer. Open calls at the bottom of the
+  plan (adhesion-force home, M3 regime, sharing gate) — pick before M3.
+- **GPU still fails in the user's Brave/Firefox** even after earlier fixes. The
   reason is now shown on-page: load `?engine=gpu` there and read the status line
   (`CPU worker (GPU failed: <reason>)`) / console.warn — grab that string to
   diagnose. Headless Chromium here runs the GPU path fine, so it can't reproduce.
-- Then: wire Supabase save/publish/seed into the GPU engine; Netlify deploy;
+- Also open: wire Supabase save/publish/seed into the GPU engine; Netlify deploy;
   optional M4 rate knob + pool-pruning edge function; champion leaderboard on
   `dashboard.html`.
 

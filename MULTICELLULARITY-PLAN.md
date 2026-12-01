@@ -1,0 +1,210 @@
+# Field Sim — Multicellularity Milestone Plan
+
+_Created 2026-11-30. Target: evolve true multicellularity — selection that rewards
+groups of cells staying together, dividing labor, and sharing resources rather
+than individual greed — without imposing fitness or hardcoding roles._
+
+Grounded in the current code: `src/world.js` (`step()`, `makeParticle`,
+`metrics`), `src/genome.js` (`OUT`, `N_OUT`, `inputSize`, `forward`, `mutate`,
+`deserializeGenome`), `src/worker.js` (parts packing), `src/main.js`
+(`makeCanvas2DRenderer`, `updateHud`), and the opt-in GPU compute path
+`src/gpu/engine.js`.
+
+## Design constraints (do not break these)
+
+1. **Intrinsic selection only.** Nothing scores a cell or an organism. Bodies
+   must win or lose purely through the energy account (survive = energy > 0,
+   reproduce = paid for a child). Every new mechanic below is a *cost or a
+   capability*, never a fitness bonus. This is the project's whole identity —
+   see `world.js` header comment and the BACKLOG "INTRINSIC metrics" note.
+2. **Field stays the primary medium.** Cell-to-cell contact (adhesion, junction
+   signaling, energy transfer) is strictly *short-range and local*. Clusters
+   still sense gradients and write chemical channels exactly as today.
+3. **CPU path is the reference.** `src/gpu/engine.js` runs the entire sim on the
+   GPU with two documented parallel-model deltas; it is NOT bit-identical. Build
+   every milestone on the CPU path first and treat GPU parity as explicit,
+   deferred work (M6). Until then, multicellular runs use the CPU engine.
+4. **Genomes are forward/back compatible.** `deserializeGenome` already pads
+   missing *outputs* (the SPLIT precedent). New inputs/outputs must extend that
+   padding so old checkpoints and migrants keep loading.
+
+---
+
+## M0 — Plumbing & invariants (prerequisite, the brief omits this)
+
+Nothing in the roadmap works until cells can cheaply find their neighbors and
+until genomes can grow their I/O width without breaking saved state.
+
+- **Neighbor index.** `step()` is currently O(n) with zero neighbor queries. Add
+  a uniform spatial hash (bucket by `floor(x), floor(y)` on the 128×128 grid;
+  maxPop 2500 ⇒ ~0.15 cells/bucket, so a 3×3 bucket scan is cheap). Rebuild it
+  once at the top of `step()` before the particle loop. This is the single
+  foundation M1–M3 all depend on.
+- **Genome I/O migration.** Adding neighbor inputs changes `inputSize(channels)`;
+  adding ADHERE/BUD changes `N_OUT`. Extend `deserializeGenome` to also pad
+  `Wxh` *columns* (input width derived from `Wxh.length / H`) with zeros, mirror
+  the existing output padding, and bump `mutate`/`randomGenome` to the new sizes.
+  New weights start at zero ⇒ a loaded old cell behaves exactly as before until
+  mutation discovers the new wiring. Verify an old checkpoint still restores.
+- **Renderer payload.** Parts travel as stride-4 `[x,y,energy,hue]` with a
+  transferable buffer. Widen to stride-5 `[x,y,energy,hue,organismId]` in
+  `worker.js` and both readers (`makeCanvas2DRenderer`, WebGPU instance buffer).
+- **GPU decision, recorded.** Freeze `src/gpu/engine.js` for M1–M5; add a
+  one-line guard so `?engine=gpu` logs "multicellularity runs on CPU engine"
+  rather than silently simulating the old single-cell rules.
+
+**Go/no-go:** sim runs identically to head `4d8e08d` with the index in place
+(same population curve ± RNG), old checkpoint restores, parse clean.
+
+---
+
+## M1 — Minimal viable body (cohesion)  ← brief Step 1
+
+Daughter cells can stay bound to kin instead of always dispersing.
+
+- **Identity.** Add `organismId` to `makeParticle`. A random spawn and a budded
+  propagule get a fresh `organismId`; an *adhering* newborn inherits its
+  parent's. (Lineage is unchanged and orthogonal — lineage = ancestry, organism
+  = current attached body.)
+- **Adhesion force.** In `step()`, for same-`organismId` neighbors within the
+  index, apply a soft spring toward a rest distance (~2–4 grid units) plus
+  short-range repulsion below it so cells don't collapse to a point. Fold the
+  spring into the existing `ax/ay` *before* the steering-inertia blend so it
+  reads as one smooth motion system.
+- **ADHERE output.** Add `OUT.ADHERE` (N_OUT → 7). On replication, if the
+  parent's `sigmoid(out[ADHERE]) > 0.5` the child keeps `organismId` and spawns
+  at rest distance; else it buds off with a new `organismId` (today's behavior).
+  Nothing forces either choice — the energy account decides which wins.
+- **Metrics.** Add `organisms` (connected components over active bonds, via
+  union-find each `metrics()` call), `meanClusterSize`, `maxClusterSize`. Surface
+  in `updateHud`. These are observables, not selectors.
+- **Render.** In `makeCanvas2DRenderer`, draw faint tethers between bonded cells
+  sharing `organismId` (now available in the stride-5 payload).
+
+**Guardrail:** adhesion costs nothing yet except the shared spring dynamics —
+this milestone only makes bodies *possible*, it does not yet make them pay off.
+Expect clusters to form and then mostly dissolve; that's the correct baseline.
+
+**Go/no-go:** `maxClusterSize > 1` appears and persists for non-trivial spans;
+tethers render; no perf cliff at maxPop. **Verify:** extend `verify-gpu.mjs`-style
+headless Playwright run to assert `meanClusterSize` rises above 1.0.
+
+---
+
+## M2 — Coupling & division of labor (signaling + sharing)  ← brief Step 2
+
+Give bonded cells something to gain from each other, so staying together and
+specializing can beat going solo.
+
+- **Neighbor inputs.** Extend `inputSize` with a small fixed summary of attached
+  kin: bonded-neighbor count, mean neighbor energy, and one juxtacrine signal
+  channel passed between bonded cells. Feed these into the RNN after the field
+  cell inputs (kept local, per constraint 2). Compute them during the same
+  neighbor scan M0 added.
+- **Energy sharing.** Allow a small fraction of energy to equalize/transfer
+  across bonds each tick (evolvable gate, or a flat metabolic coupling — test
+  both). This is what lets an edge "forager" feed an interior "storer/signaler"
+  that can't harvest enough light alone. Conservation must be exact: transfer is
+  zero-sum minus an optional small junction loss (a cost, never a gain).
+- **Emergent specialization.** No role is hardcoded. Edge-vs-interior position
+  and front-vs-back of motion already give cells different local inputs; with
+  neighbor cues + shared lineage, mutation can favor differentiation on its own.
+
+**Guardrail:** sharing is capped and lossy so a parasite that only drains kin
+still pays metabolism and can't bank past `maxEnergy`. Watch for collapse into
+pure cheating — if it dominates, M3's reproduction change is the fix, not a
+sharing nerf.
+
+**Go/no-go:** in bonded clusters, per-cell `chemGain`/behavior variance within an
+organism exceeds within-population baseline (an emergent-differentiation signal),
+and clusters survive longer than matched singletons. **Verify:** log a
+role-dispersion metric; confirm it's > 0 in multi-cell organisms.
+
+---
+
+## M3 — Shift selection to organismal fitness  ← brief Step 3 (the crux)
+
+Adhesion + sharing alone let cheaters win (hog energy, shed attachment). Change
+the *reproduction economics* so cooperative bodies can out-reproduce greedy
+singletons — still via the energy account, never an imposed score.
+
+Test two regimes behind a config flag and compare what evolves:
+
+- **(a) Budding / propagule release.** A cluster detaches a small sub-group (or a
+  single cell with a starter energy packet) once *total cluster surplus* is high,
+  paying a group-splitting overhead. Add `OUT.BUD` and gate on cluster-summed
+  energy from the neighbor scan.
+- **(b) Size-dependent overhead.** Make `metabolic` scale gently super-linearly
+  with cluster size (per-cell cost rises slightly with body size), creating a
+  real trade-off: a tough specialized body vs. nimble singletons. One tunable
+  exponent; sweep it.
+
+Keep both as `cfg` knobs (like `seasonAmp`) so runs are reproducible and
+comparable; default off until a regime is chosen.
+
+**Guardrail:** overhead and packet cost are thermodynamic losses (energy
+destroyed), consistent with `replicateOverhead`. No regime may hand free energy
+to large bodies — the win must come from division of labor paying for itself.
+
+**Go/no-go:** under at least one regime, multicellular organisms' lineage share
+rises and holds across a full season cycle while singletons shrink — i.e.
+`meanClusterSize` trends up without being selected for directly. **Verify:**
+long headless run, assert sustained `meanClusterSize > 2` and multicell lineage
+dominance over ≥1 `seasonPeriod`.
+
+---
+
+## M4 — Make it legible (renderer + metrics polish)
+
+- Cluster outlines / membrane bridges in `makeCanvas2DRenderer`; tint or size by
+  cluster size and inferred role (edge vs interior).
+- HUD: organisms, mean/max cluster size, a singleton-vs-multicell population
+  split, and the role-dispersion metric from M2 — so you can watch the
+  single-celled (size 1) vs multicellular (size > 1) regimes rise and fall
+  across seasons, the same way `avgMutation` tracks seasons today.
+- Dashboard (`dashboard.html`) time-series for `meanClusterSize`.
+
+**Go/no-go:** a viewer can see bodies forming and read the transition off the HUD
+without inspecting state.
+
+---
+
+## M5 — Seasonal stress test (the payoff experiment)
+
+With M1–M4 in place, run the actual hypothesis: do multicellular clusters buffer
+winter scarcity better than solitary cells? Drive `seasonAmp` up, compare
+cluster-size distribution and survivorship in summer vs winter across many
+seasons. This is a *measurement* milestone, not new mechanics — it's the go/no-go
+for the whole effort.
+
+---
+
+## M6 — GPU parity & persistence (deferred integration)
+
+- Port adhesion, neighbor summaries, energy sharing, and organism reproduction
+  into `src/gpu/engine.js` (neighbor lookup is the hard part on GPU — a binned
+  grid in a storage buffer). Re-verify against the CPU reference on real
+  hardware via the `verify-gpu.mjs` harness; document any new parallel-model
+  delta the way the existing two are documented.
+- Champions become *whole organisms*: extend the champion record + Supabase
+  `champions` schema to store a cluster's genomes + body plan, so a multicellular
+  winner can reseed as a body, not a lone cell.
+- Cross-island migration of organisms (M4 continuous migration currently moves
+  single genomes).
+
+---
+
+## Suggested execution order & stacking
+
+M0 → M1 → M2 → M3 → (M4 ∥ M5) → M6. Each lands as its own commit/PR on `main`,
+CPU-path only through M5. **Before starting M0, commit the pending working-tree
+M4-migration changes (5 files) so this work stacks on a clean head** — see the
+Resume block in `BACKLOG.md`.
+
+## Open calls for Justin
+
+- **Adhesion force home:** fold into `ax/ay` pre-inertia (recommended, one motion
+  system) vs. a separate positional constraint pass.
+- **M3 regime:** budding (a) vs size-scaled overhead (b) vs run both and let the
+  data pick (recommended).
+- **Energy sharing gate:** evolvable output vs flat metabolic coupling.
