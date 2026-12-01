@@ -128,6 +128,16 @@ function bindControls(driver, grid) {
     driver.mutation(+e.target.value);
     document.getElementById("mutval").textContent = (+e.target.value).toFixed(3);
   };
+  const migrate = document.getElementById("migrate");
+  const migrateCount = document.getElementById("migratecount");
+  if (migrate && migrateCount) {
+    const sendMigration = () => {
+      driver.migration(migrate.checked, +migrateCount.value);
+      document.getElementById("migrateval").textContent = migrateCount.value;
+    };
+    migrate.onchange = sendMigration;
+    migrateCount.oninput = sendMigration;
+  }
   canvas.onclick = (e) => {
     const g = grid();
     if (!g) return;
@@ -229,6 +239,7 @@ function runCpuEngine() {
       export: () => worker.postMessage({ type: "exportGenomes" }),
       speed: (v) => worker.postMessage({ type: "speed", value: v }),
       mutation: (v) => worker.postMessage({ type: "mutation", value: v }),
+      migration: (on, count) => worker.postMessage({ type: "migration", on, count }),
       splash: (x, y) => worker.postMessage({ type: "splash", x, y }),
     },
     () => (frame ? { W: frame.W, H: frame.H } : null)
@@ -299,14 +310,17 @@ function makeCanvas2DRenderer() {
 // seed are not wired for this path yet (noted in BACKLOG); they log instead.
 // ===========================================================================
 async function runGpuEngine() {
+  let gpuFail = "";
   const engine = await createGPUEngine(canvas, {
     onMetrics: updateHud,
     onLog: (m) => { lastSave = m; setStatus(); },
+    onError: (m) => { gpuFail = m; },
   });
 
   if (!engine) {
-    // WebGPU unavailable: fall back to the CPU engine so the page still works.
-    engineLabel = "CPU worker (GPU unsupported)";
+    // WebGPU unavailable: fall back to the CPU engine so the page still works,
+    // but show WHY so a Brave/Firefox failure is diagnosable (also in console).
+    engineLabel = "CPU worker (GPU failed: " + (gpuFail || "unknown") + ")";
     renderLabel = "booting…";
     setStatus();
     runCpuEngine();
@@ -324,6 +338,7 @@ async function runGpuEngine() {
       save: () => { lastSave = "save: not wired for GPU engine"; setStatus(); },
       publish: () => { lastSave = "publish: not wired for GPU engine"; setStatus(); },
       seed: () => { lastSave = "seed: not wired for GPU engine"; setStatus(); },
+      migration: () => { lastSave = "migration: not wired for GPU engine"; setStatus(); },
       export: async () => {
         const dump = await engine.exportGenomes();
         downloadGenomes({

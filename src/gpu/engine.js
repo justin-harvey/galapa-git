@@ -27,7 +27,14 @@ const WG = 64; // workgroup size
 const MAX_SOURCES = 16; // sources live in a uniform buffer (fixed capacity)
 
 export async function createGPUEngine(canvas, opts = {}) {
-  if (!("gpu" in navigator) || !navigator.gpu) return null;
+  // onError surfaces WHY the GPU path failed, so the caller can show it instead
+  // of falling back to CPU silently (the GPU failure is otherwise invisible,
+  // which is exactly why Brave/Firefox breakage was hard to diagnose).
+  const report = opts.onError || (() => {});
+  if (!("gpu" in navigator) || !navigator.gpu) {
+    report("navigator.gpu absent (browser has no WebGPU)");
+    return null;
+  }
   // Wrap the ENTIRE setup (not just adapter/device) so ANY WebGPU failure — a
   // shader one browser's WGSL compiler rejects, an invalid pipeline, an
   // unsupported limit — returns null and cleanly falls back to the CPU engine
@@ -37,20 +44,23 @@ export async function createGPUEngine(canvas, opts = {}) {
   try {
     return await buildGPUEngine(canvas, opts);
   } catch (e) {
+    const msg = e?.message || String(e);
     console.warn("GPU engine setup failed; falling back to CPU:", e);
+    report(msg);
     return null;
   }
 }
 
 async function buildGPUEngine(canvas, opts) {
   const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) return null;
+  // Throw (not return null) with a reason so createGPUEngine's catch reports it.
+  if (!adapter) throw new Error("no WebGPU adapter (browser may block WebGPU, e.g. Brave shields)");
   // The compute bind group now uses only 8 storage buffers (bindings 1–8);
   // `sources` moved to a uniform (binding 9). That fits WebGPU's guaranteed
   // default maxStorageBuffersPerShaderStage of 8, so no requiredLimits request
   // is needed — which is what let Firefox (default 8) run this at all.
   const device = await adapter.requestDevice();
-  if (!device) return null;
+  if (!device) throw new Error("requestDevice returned null");
 
   const cfg = { ...DEFAULT_CFG, ...(opts.cfg || {}) };
   const onMetrics = opts.onMetrics || (() => {});
@@ -64,7 +74,7 @@ async function buildGPUEngine(canvas, opts) {
   const fieldLen = cells * C;
 
   const ctx = canvas.getContext("webgpu");
-  if (!ctx) return null;
+  if (!ctx) throw new Error("canvas.getContext('webgpu') returned null");
   const format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: "opaque" });
 

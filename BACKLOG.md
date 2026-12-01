@@ -11,6 +11,28 @@ Location: `/home/nah/field-sim/` · static, zero-build, ES modules + Web Worker.
 Git: `main` → github.com/justin-harvey/galapa-git (champion hall of fame +
 on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
 
+## ⏯ Resume here (next session)
+
+- **Pushed head = `4d8e08d`** (Brave/Firefox 8-buffer GPU fix + render legibility
+  + steering parity). **This session's work is UNCOMMITTED working-tree changes**
+  in 5 files: `BACKLOG.md`, `index.html`, `src/gpu/engine.js`, `src/main.js`,
+  `src/worker.js` = M4 continuous migration (opt-in) + GPU-failure surfacing.
+  Verified (parse + `verify-gpu.mjs` on Intel: GPU live, CPU persists). **First
+  action: review the diff, commit, push.** Push recipe (plain inline-token URL
+  FAILS on GitHub's redirect — use the header form):
+  ```
+  AUTH=$(printf 'x-access-token:<PAT>' | base64 -w0)
+  git -c http.extraheader="Authorization: Basic $AUTH" \
+      push https://github.com/justin-harvey/galapa-git.git main
+  ```
+- **GPU still fails in the user's Brave/Firefox** even after the fixes. The
+  reason is now shown on-page: load `?engine=gpu` there and read the status line
+  (`CPU worker (GPU failed: <reason>)`) / console.warn — grab that string to
+  diagnose. Headless Chromium here runs the GPU path fine, so it can't reproduce.
+- Then: wire Supabase save/publish/seed into the GPU engine; Netlify deploy;
+  optional M4 rate knob + pool-pruning edge function; champion leaderboard on
+  `dashboard.html`.
+
 ## Status
 
 - **Supabase hosted persistence — WIRED + VERIFIED (2026-11-30).** The app is
@@ -224,16 +246,35 @@ a shape key). All three render paths kept visually identical.
   metabolic 0.3 — the liveliest stable regime found (most turnover).
 - Scarcity knobs: `metabolic`, `sourceStrength`, `numSources`, `decay`, `maxPop`.
 
-## Next up — M4 (automated / continuous migration)
+## M4 — automated / continuous migration (DONE, opt-in; 2026-11-30)
 
 - M3 champion loop is wired (see Status). Selection stays drastic by design (no
   softening — see tuning note). Optional polish: show the champion's lineage/age
   on publish.
-- M4: uncomment the `fetchMigrants` + `injectMigrant` block in `worker.js`
-  `sideTasks` for continuous trickle migration; add topology controls (rate,
-  count, global vs limited). Add a Supabase Edge Function / cron to rank pool
-  entries (e.g. prune to the best-ROI champions) so the pool doesn't grow
-  unbounded and seeding pulls genuinely strong genomes.
+- **Continuous migration SHIPPED (CPU path), opt-in via a UI toggle.** The old
+  commented `fetchMigrants`/`injectMigrant` seam in `worker.js sideTasks` is now
+  a real block gated by `migrationOn`: each side-cycle (~3s) it pulls up to
+  `migrateCount` migrants OTHER islands published and injects them. Injection is
+  unchanged (`world.injectMigrant` = same startEnergy bootstrap, no subsidy — the
+  cross-island generality filter, not softening). New `migration` control message
+  + `index.html` checkbox + count slider (1–8, default 2); off by default. GPU
+  engine driver logs "not wired" (migration is a CPU-path/Supabase feature).
+- **Still open:** rate is fixed at the side-cycle cadence (no separate rate knob
+  yet); topology is global-only (fetchMigrants = all other islands) — a "limited"
+  neighbor topology needs an island graph that doesn't exist yet. The raw
+  `migrants` pool still grows unbounded; that's cosmetic, not functional, because
+  the ranked `champions` table (`topChampions`, ROI desc) is the quality seed —
+  pruning the trickle pool still wants a Supabase Edge Function / cron.
+
+## GPU failure is now visible (2026-11-30)
+
+- `createGPUEngine` takes an `onError` callback and reports WHY it bailed
+  (no `navigator.gpu`, no adapter → "browser may block WebGPU, e.g. Brave
+  shields", `requestDevice` null, no canvas context, or any thrown
+  shader/pipeline error message). `main.js` shows it in the status line as
+  `CPU worker (GPU failed: <reason>)` and it's also `console.warn`-ed. So the
+  next time `?engine=gpu` fails in Brave/Firefox, the page says why — grab that
+  string to diagnose (my headless Chromium can't reproduce their failure).
 
 ## M6 (Track B) — GPU compute engine (DONE this pass, UNVERIFIED on real GPU)
 

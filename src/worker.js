@@ -19,6 +19,8 @@ import { createStore } from "./store.js";
 let world = new World();
 let running = true;
 let stepsPerTick = 2; // simulation steps per fixed tick (the "speed" control)
+let migrationOn = false; // M4: continuous migration toggle (off by default)
+let migrateCount = 2; // migrants pulled + injected per side-cycle when on
 
 let store = null;
 let islandId = "island-local";
@@ -97,9 +99,24 @@ async function sideTasks() {
     if (sideCounter % PUBLISH_EVERY === 0) {
       await preserveChampion();
     }
-    // M4 seam (continuous migration, left off by default): pull + inject.
-    // const migrants = await store.fetchMigrants(islandId);
-    // for (const g of migrants) world.injectMigrant(g);
+    // M4 continuous migration (opt-in): each side-cycle (~3s), trickle in
+    // migrants OTHER islands have published. Injection stays DRASTIC — a migrant
+    // gets only the same startEnergy bootstrap as any founder (no subsidy, see
+    // injectMigrant), so only genuinely transferable strategies establish; this
+    // is the cross-island generality filter, not a softening. Gated by the UI
+    // toggle; the ranked `champions` table (topChampions) remains the quality
+    // seed, so the raw migrant pool growing unbounded is cosmetic, not a bug —
+    // pruning it still wants a Supabase edge function / cron (see BACKLOG M4).
+    if (migrationOn) {
+      try {
+        const migrants = await store.fetchMigrants(islandId, migrateCount);
+        let n = 0;
+        for (const g of migrants) { world.injectMigrant(g); n++; }
+        if (n) self.postMessage({ type: "log", msg: `migrated ${n} in` });
+      } catch (e) {
+        self.postMessage({ type: "log", msg: `migration failed: ${e.message || e}` });
+      }
+    }
     sideCounter++;
     self.postMessage({ type: "side", islandId, persist: true, saved: true, at: Date.now(), metrics: m });
   } catch (e) {
@@ -258,6 +275,10 @@ self.onmessage = (e) => {
       break;
     case "seedFromPool":
       seedFromPool();
+      break;
+    case "migration":
+      migrationOn = !!msg.on;
+      if (typeof msg.count === "number") migrateCount = Math.max(1, msg.count | 0);
       break;
     case "exportGenomes":
       // Dump the dish's full genetic code for offline examination. Lossless:
