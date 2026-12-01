@@ -26,8 +26,8 @@ struct Particle {
   hue : f32,
   mutationRate : f32,
   writeChannel : u32,
-  pad0 : u32,
-  pad1 : u32,
+  ax : f32,
+  ay : f32,
 };
 
 @group(0) @binding(0) var<uniform> U : RParams;
@@ -53,13 +53,17 @@ fn ffield(i : FieldVSOut) -> @location(0) vec4f {
   let gy = u32(clamp(i.uv.y, 0.0, 0.999) * U.grid.y);
   let cell = gy * u32(U.grid.x) + gx;
   let b = cell * U.C;
-  let e = min(1.0, field[b] * 0.35);
+  // Square the normalized field so the diffuse low-level wash falls back to a
+  // dark backdrop (noise in the background) while concentrated peaks — the
+  // sunlight sources and strong trails — stay bright and observable, no longer
+  // covering the cells drawn on top. Same law as the other two render paths.
+  var e = min(1.0, field[b] * 0.35); e = e * e;
   var sInfo = 0.0;
   for (var c = 1u; c < U.C; c = c + 1u) { sInfo = sInfo + field[b + c]; }
-  let inf = min(1.0, sInfo * 0.12);
-  let r = (20.0 + e * 235.0) / 255.0;
-  let g = (15.0 + e * 160.0 + inf * 60.0) / 255.0;
-  let bl = (30.0 + inf * 200.0) / 255.0;
+  var inf = min(1.0, sInfo * 0.12); inf = inf * inf;
+  let r = (10.0 + e * 170.0) / 255.0;
+  let g = (8.0 + e * 120.0 + inf * 50.0) / 255.0;
+  let bl = (18.0 + inf * 160.0) / 255.0;
   return vec4f(r, g, bl, 1.0);
 }
 
@@ -101,21 +105,28 @@ fn vpart(@builtin(vertex_index) vi : u32,
   var corners = array<vec2f, 4>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0),
                                 vec2f(-1.0, 1.0), vec2f(1.0, 1.0));
   let c = corners[vi];
-  let rad = clamp(1.0 + p.energy * 0.03, 1.2, 5.0) * 2.4;
+  let rad = clamp(2.0 + p.energy * 0.03, 2.0, 7.0) * 1.6;
   let ndc = vec2f(p.pos.x / U.grid.x * 2.0 - 1.0, 1.0 - p.pos.y / U.grid.y * 2.0);
   let off = c * rad / U.resolution * 2.0;
   o.pos = vec4f(ndc + off, 0.0, 1.0);
   o.local = c;
-  o.color = hsl2rgb(p.hue, 0.85, 0.6);
+  // Muted, desaturated hue so cells look organic, not neon (lineage still reads).
+  o.color = hsl2rgb(p.hue, 0.42, 0.58);
   return o;
 }
 
 @fragment
 fn fpart(i : PartVSOut) -> @location(0) vec4f {
   let d = length(i.local);
-  let a = smoothstep(1.0, 0.0, d);
-  let core = smoothstep(0.55, 0.0, d);
-  let col = i.color * (0.35 + core * 0.9);
-  return vec4f(col * a, a);
+  // Translucent cytoplasm, soft rim, faint nucleus + brighter membrane band —
+  // reads as a cell, not a glowing dot. Alpha-blended (no additive bloom).
+  let edge     = 1.0 - smoothstep(0.86, 1.0, d);
+  let nucleus  = smoothstep(0.42, 0.0, d);
+  let membrane = smoothstep(0.6, 0.92, d) * (1.0 - smoothstep(0.92, 1.0, d));
+  var col = i.color * 0.55;
+  col = col + i.color * nucleus * 0.5;
+  col = mix(col, i.color * 1.25, membrane * 0.6);
+  let a = edge * 0.72;
+  return vec4f(col, a);
 }
 `;

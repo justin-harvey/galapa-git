@@ -118,6 +118,49 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
     writes all three sinks best-effort (Supabase errors never throw out).
   - NOT wired for the GPU engine (same gap as checkpoint/publish; buttons log).
 
+## Cross-browser GPU + render legibility pass (2026-11-30, later — local/unpushed)
+
+By request (GPU didn't run in Brave/Firefox; field noise covered the cells; wanted
+a shape key). All three render paths kept visually identical.
+
+- **GPU now fits the DEFAULT storage-buffer limit (the Firefox blocker).** The
+  compute bind group dropped from 9 → **8** storage buffers by moving `sources`
+  from a read-only storage buffer to a **uniform** (`array<vec4f, 16>`, binding 9,
+  `MAX_SOURCES=16`). Firefox's guaranteed `maxStorageBuffersPerShaderStage` is 8,
+  so the old `requiredLimits:{…:9}` request + pre-check made it refuse and fall
+  back to CPU. Removed both; no required-limits request now. (Supersedes GPU bug
+  #2 below.)
+- **Whole-`createGPUEngine` try/catch (the Brave/white-screen blocker).** Split
+  into `createGPUEngine` (thin try/catch wrapper) + `buildGPUEngine` (all setup).
+  ANY WebGPU failure — a shader a browser's WGSL compiler rejects, an invalid
+  pipeline, an unsupported limit — now returns `null` and cleanly falls back to
+  the CPU engine instead of throwing past the caller and white-screening the
+  page. (Closes the "still-open robustness polish" below.)
+- **GPU steering-inertia parity (closes the divergence the visual pass opened).**
+  `sim.wgsl.js stepParticles` now eases applied thrust toward the command by
+  `P.steerSmooth` and charges `moveCost` on the real applied `ax/ay`, exactly
+  like `world.js`. `Particle.pad0/pad1` (both structs) repurposed to `ax:f32,
+  ay:f32` (64-byte layout unchanged); `steerSmooth` added to Params (buffer
+  128→144 B). CPU and GPU no longer silently diverge on motion.
+- **Field "noise to the background" (all 3 paths).** The field color law now
+  SQUARES the normalized energy/info (`e=e*e`, `inf=inf*inf`) and darkens the
+  base, so the diffuse low-level wash sinks to a dark backdrop while concentrated
+  peaks (sources + strong trails) stay bright and observable — cells drawn on top
+  are no longer covered. Applied identically to `main.js` (Canvas 2D),
+  `renderer-webgpu.js` (Track A), `gpu/render.wgsl.js` (Track B).
+- **Track B particles now match the muted-cell look.** `gpu/render.wgsl.js` +
+  the `engine.js` particle pipeline switched from neon additive glow (sat 0.85,
+  additive blend) to translucent alpha-blended cells (sat 0.42, membrane/nucleus,
+  `one-minus-src-alpha`), same as the CPU-path renderer. Additive bloom was
+  itself part of what covered the field structures.
+- **Shape legend** added to `index.html` (cell = organism · hue = lineage · size
+  = energy; warm = energy/food; blue = stigmergy info; dark = empty field).
+- **Re-VERIFIED on the Intel Iris Xe** via `verify-gpu.mjs` after all changes:
+  GPU live (tick 750, pop 2500, births 2598/deaths 398, ROI 4.66×, 558-float
+  genomes), export 2500 OK, zero WGSL/validation errors, CPU default untouched
+  (persistent Supabase). Firefox/Brave themselves NOT testable headless here —
+  but both fixes target their exact known failure modes.
+
 ## Verified
 
 - All modules parse (`node --check`).
@@ -261,13 +304,14 @@ double-buffering and atomic free-list birth logic are correct. Don't split it.
    `adapter.limits.maxStorageBuffersPerShaderStage >= 9` (fall back to CPU if
    not) and request the device with `requiredLimits:
    { maxStorageBuffersPerShaderStage: 9 }`. The Intel Xe here supports 10.
+   **SUPERSEDED 2026-11-30:** `sources` moved to a uniform, so the compute stage
+   now uses only 8 storage buffers — fits the default limit, no requiredLimits
+   request, and Firefox (default 8) can run it. See the cross-browser pass above.
 
-**Still-open robustness polish (optional):** only `requestAdapter`/
-`requestDevice` sit inside the `try/catch`; the layout/pipeline/shader setup runs
-outside it. Bug #1 proved this hard-crashes the page instead of falling back to
-CPU (a shader-compile failure throws past the `if (!engine)` guard in
-`main.js`). Wrap all of `createGPUEngine`'s setup in the try so ANY GPU setup
-failure returns `null` and cleanly degrades. (Lower priority now that it runs.)
+**Robustness polish — DONE 2026-11-30.** All of `createGPUEngine`'s setup now
+sits inside the try/catch (via the `buildGPUEngine` split), so ANY GPU setup
+failure — shader-compile included — returns `null` and cleanly degrades to CPU
+instead of white-screening. See the cross-browser pass above.
 
 **Reproducing the verification:** `verify-gpu.mjs` (committed as a manual tool,
 NOT a standing dep — playwright-core is installed ad hoc, never in the manifest).
@@ -288,10 +332,10 @@ By request: calmer, more cell-like look and motion on the CPU (default) path.
   not per-tick jitter. `drag` bumped 0.9→0.93 for a touch more glide/momentum.
   Energy accounting unchanged in shape: `moveCost` is charged on the *applied*
   `p.ax/p.ay` (the real thrust), so the thermodynamics stay honest.
-  - **This changes the CPU reference model's dynamics** (deliberately). The GPU
-    WGSL `stepParticles` does NOT have steering inertia yet — if/when the GPU
-    engine runs, add the same two eased-accel lines + `ax`/`ay` fields to the
-    `Particle` struct to keep parity. Noted so the two paths don't silently diverge.
+  - **This changes the CPU reference model's dynamics** (deliberately). **Parity
+    restored 2026-11-30:** the GPU WGSL `stepParticles` now has the same eased-
+    accel steering + `ax`/`ay` `Particle` fields + `steerSmooth` Param, so the
+    two paths no longer silently diverge on motion. (See the cross-browser pass.)
 - **Less cartoony particles (both renderers).** Dropped the neon additive-glow
   dots for translucent, muted cells: saturation 0.85→~0.42, standard alpha blend
   (no blow-out-to-white bloom), a soft membrane rim and a faint nucleus. Lineage

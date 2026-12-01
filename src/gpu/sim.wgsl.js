@@ -34,6 +34,7 @@ struct Params {
   mutationCeil : f32, season : f32,
   tick : u32, numSources : u32, scale : f32,
   splashX : f32, splashY : f32, splashAmt : f32,   // click-to-drop-energy (0 = none)
+  steerSmooth : f32,                                // steering inertia (CPU parity)
 };
 
 struct Particle {
@@ -49,8 +50,8 @@ struct Particle {
   hue : f32,
   mutationRate : f32,
   writeChannel : u32,
-  pad0 : u32,
-  pad1 : u32,
+  ax : f32,   // applied (inertia-smoothed) acceleration, carried between ticks
+  ay : f32,
 };
 
 struct Counters {
@@ -69,7 +70,7 @@ struct Counters {
 @group(0) @binding(6) var<storage, read_write> fdelta : array<atomic<i32>>;
 @group(0) @binding(7) var<storage, read_write> freeList : array<u32>;
 @group(0) @binding(8) var<storage, read_write> counters : Counters;
-@group(0) @binding(9) var<storage, read> sources : array<vec4f>; // x,y,sigma,strength
+@group(0) @binding(9) var<uniform> sources : array<vec4f, 16>; // x,y,sigma,strength
 
 // ---- counter-based RNG ----------------------------------------------------
 fn randU(s : ptr<function, u32>) -> u32 {
@@ -238,8 +239,15 @@ fn stepParticles(@builtin(global_invocation_id) gid : vec3u) {
 
   // out indices: AX=0 AY=1 ABSORB=2 WRITE=3 REPLICATE=4 SPLIT=5
   // --- move ----------------------------------------------------------------
-  let ax = tanh(out[0]) * P.accelScale;
-  let ay = tanh(out[1]) * P.accelScale;
+  // Steering inertia (CPU parity, world.js): the applied thrust eases toward
+  // the controller command rather than snapping, so motion reads as smooth runs
+  // and the thermodynamic cost is charged on the REAL applied thrust (ax/ay).
+  let cax = tanh(out[0]) * P.accelScale;
+  let cay = tanh(out[1]) * P.accelScale;
+  p.ax = p.ax + (cax - p.ax) * P.steerSmooth;
+  p.ay = p.ay + (cay - p.ay) * P.steerSmooth;
+  let ax = p.ax;
+  let ay = p.ay;
   p.vel.x = (p.vel.x + ax) * P.drag;
   p.vel.y = (p.vel.y + ay) * P.drag;
   let sp = length(p.vel);
@@ -313,8 +321,8 @@ fn stepParticles(@builtin(global_invocation_id) gid : vec3u) {
       cp.hue = (p.hue + gaussR(&crng, 0.0, 6.0) + 360.0) % 360.0;
       cp.mutationRate = rate;
       cp.writeChannel = wch;
-      cp.pad0 = 0u;
-      cp.pad1 = 0u;
+      cp.ax = 0.0;
+      cp.ay = 0.0;
       state[child] = cp;
       atomicAdd(&counters.births, 1u);
     }

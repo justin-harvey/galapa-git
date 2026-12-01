@@ -44,12 +44,15 @@ fn ffield(i : FieldVSOut) -> @location(0) vec4f {
   let gx = u32(clamp(i.uv.x, 0.0, 0.999) * U.grid.x);
   let gy = u32(clamp(i.uv.y, 0.0, 0.999) * U.grid.y);
   let idx = gy * u32(U.grid.x) + gx;
-  // Same color law as the Canvas-2D path: warm = energy, cool = information.
-  let e   = min(1.0, energy[idx] * 0.35);
-  let inf = min(1.0, info[idx] * 0.12);
-  let r = (20.0 + e * 235.0) / 255.0;
-  let g = (15.0 + e * 160.0 + inf * 60.0) / 255.0;
-  let b = (30.0 + inf * 200.0) / 255.0;
+  // Same color law as the other two render paths: warm = energy, cool = info.
+  // Squared so the diffuse low-level wash sinks to a dark backdrop (noise in the
+  // background) while concentrated peaks — sources + strong trails — stay bright
+  // and observable instead of covering the cells drawn on top.
+  var e   = min(1.0, energy[idx] * 0.35); e = e * e;
+  var inf = min(1.0, info[idx] * 0.12);   inf = inf * inf;
+  let r = (10.0 + e * 170.0) / 255.0;
+  let g = (8.0 + e * 120.0 + inf * 50.0) / 255.0;
+  let b = (18.0 + inf * 160.0) / 255.0;
   return vec4f(r, g, b, 1.0);
 }
 

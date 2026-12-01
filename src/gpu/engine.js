@@ -24,27 +24,33 @@ const STATE_STRIDE = 64; // bytes per Particle (must match the WGSL structs)
 const SCALE = 1024.0; // fixed-point scale for atomic field deltas
 const WG = 64; // workgroup size
 
+const MAX_SOURCES = 16; // sources live in a uniform buffer (fixed capacity)
+
 export async function createGPUEngine(canvas, opts = {}) {
   if (!("gpu" in navigator) || !navigator.gpu) return null;
-  let adapter, device;
+  // Wrap the ENTIRE setup (not just adapter/device) so ANY WebGPU failure — a
+  // shader one browser's WGSL compiler rejects, an invalid pipeline, an
+  // unsupported limit — returns null and cleanly falls back to the CPU engine
+  // instead of throwing past the caller and white-screening the page. Firefox's
+  // naga and Chrome's Dawn disagree on edge cases, and Brave may block WebGPU
+  // outright; before this, a shader-compile throw hard-crashed the page.
   try {
-    adapter = await navigator.gpu.requestAdapter();
-    if (!adapter) return null;
-    // The compute bind group binds 9 storage buffers (bindings 1–9; binding 9
-    // is read-only storage, which still counts). WebGPU's guaranteed default
-    // maxStorageBuffersPerShaderStage is only 8, so we MUST request a higher
-    // limit or the bind group layout is invalid. Fall back to CPU if the
-    // adapter genuinely can't provide it.
-    const NEED_STORAGE = 9;
-    const haveStorage = adapter.limits?.maxStorageBuffersPerShaderStage ?? 8;
-    if (haveStorage < NEED_STORAGE) return null;
-    device = await adapter.requestDevice({
-      requiredLimits: { maxStorageBuffersPerShaderStage: NEED_STORAGE },
-    });
-    if (!device) return null;
-  } catch {
+    return await buildGPUEngine(canvas, opts);
+  } catch (e) {
+    console.warn("GPU engine setup failed; falling back to CPU:", e);
     return null;
   }
+}
+
+async function buildGPUEngine(canvas, opts) {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return null;
+  // The compute bind group now uses only 8 storage buffers (bindings 1–8);
+  // `sources` moved to a uniform (binding 9). That fits WebGPU's guaranteed
+  // default maxStorageBuffersPerShaderStage of 8, so no requiredLimits request
+  // is needed — which is what let Firefox (default 8) run this at all.
+  const device = await adapter.requestDevice();
+  if (!device) return null;
 
   const cfg = { ...DEFAULT_CFG, ...(opts.cfg || {}) };
   const onMetrics = opts.onMetrics || (() => {});
@@ -67,7 +73,7 @@ export async function createGPUEngine(canvas, opts = {}) {
   const S = GPUBufferUsage.STORAGE, CD = GPUBufferUsage.COPY_DST, CS = GPUBufferUsage.COPY_SRC;
   const U = GPUBufferUsage.UNIFORM, MR = GPUBufferUsage.MAP_READ;
 
-  const paramsBuf = mk(128, U | CD);
+  const paramsBuf = mk(144, U | CD);
   const stateBuf = mk(cap * STATE_STRIDE, S | CD | CS);
   const genesBuf = mk(cap * gStride * 4, S | CD | CS);
   const hiddenBuf = mk(cap * Hn * 4, S | CD);
@@ -76,7 +82,7 @@ export async function createGPUEngine(canvas, opts = {}) {
   const fdeltaBuf = mk(fieldLen * 4, S);
   const freeListBuf = mk(cap * 4, S);
   const countersBuf = mk(16, S | CD | CS);
-  const sourcesBuf = mk(Math.max(1, cfg.numSources) * 16, S | CD);
+  const sourcesBuf = mk(MAX_SOURCES * 16, U | CD); // uniform, not storage (see above)
   const renderParamsBuf = mk(32, U | CD);
 
   const stateReadback = mk(cap * STATE_STRIDE, MR | CD);
@@ -92,7 +98,7 @@ export async function createGPUEngine(canvas, opts = {}) {
     entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
       sB(1), sB(2), sB(3), sB(4), sB(5), sB(6), sB(7), sB(8),
-      { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
     ],
   });
   const computeLayout = device.createPipelineLayout({ bindGroupLayouts: [computeBGL] });
@@ -152,9 +158,12 @@ export async function createGPUEngine(canvas, opts = {}) {
       entryPoint: "fpart",
       targets: [{
         format,
+        // Standard alpha blend (not additive): translucent cells, no blow-out-
+        // to-white bloom where they overlap — the bloom is what "covered" the
+        // field structures. Matches the Track A (CPU-path) renderer.
         blend: {
-          color: { srcFactor: "src-alpha", dstFactor: "one", operation: "add" },
-          alpha: { srcFactor: "one", dstFactor: "one", operation: "add" },
+          color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+          alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
         },
       }],
     },
@@ -172,7 +181,7 @@ export async function createGPUEngine(canvas, opts = {}) {
   });
   let sources = [];
   let fieldT = 0;
-  const srcArr = new Float32Array(Math.max(1, cfg.numSources) * 4);
+  const srcArr = new Float32Array(MAX_SOURCES * 4);
 
   function advanceSources() {
     fieldT++;
@@ -195,7 +204,7 @@ export async function createGPUEngine(canvas, opts = {}) {
   };
 
   // --- params packing --------------------------------------------------------
-  const pbuf = new ArrayBuffer(128);
+  const pbuf = new ArrayBuffer(144);
   const pf = new Float32Array(pbuf);
   const pu = new Uint32Array(pbuf);
   let mutationFloor = cfg.mutationRate;
@@ -215,6 +224,7 @@ export async function createGPUEngine(canvas, opts = {}) {
     } else {
       pf[29] = 0; pf[30] = 0; pf[31] = 0;
     }
+    pf[32] = cfg.steerSmooth; // steering inertia — parity with the CPU reference
     device.queue.writeBuffer(paramsBuf, 0, pbuf);
   }
 
@@ -265,7 +275,8 @@ export async function createGPUEngine(canvas, opts = {}) {
     device.queue.writeBuffer(fieldBuf, 0, new Float32Array(fieldLen));
     device.queue.writeBuffer(countersBuf, 0, new Uint32Array([0, 0, 0, 0]));
     sources = [];
-    for (let i = 0; i < cfg.numSources; i++) sources.push(newSource());
+    const nSrc = Math.min(cfg.numSources, MAX_SOURCES);
+    for (let i = 0; i < nSrc; i++) sources.push(newSource());
     fieldT = 0;
   }
 

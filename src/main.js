@@ -251,12 +251,14 @@ function makeCanvas2DRenderer() {
     ensureBuffers(W, H);
     const px = img.data;
     for (let i = 0; i < W * H; i++) {
-      const e = Math.min(1, energy[i] * 0.35);
-      const inf = Math.min(1, info[i] * 0.12);
+      // Squared field: diffuse wash -> dark backdrop (noise in the background),
+      // bright peaks (sources/trails) stay observable. Matches both WebGPU paths.
+      let e = Math.min(1, energy[i] * 0.35); e *= e;
+      let inf = Math.min(1, info[i] * 0.12); inf *= inf;
       const o = i * 4;
-      px[o] = 20 + e * 235; // warm = energy
-      px[o + 1] = 15 + e * 160 + inf * 60;
-      px[o + 2] = 30 + inf * 200; // cool = information
+      px[o] = 10 + e * 170; // warm = energy
+      px[o + 1] = 8 + e * 120 + inf * 50;
+      px[o + 2] = 18 + inf * 160; // cool = information
       px[o + 3] = 255;
     }
     bufCtx.putImageData(img, 0, 0);
