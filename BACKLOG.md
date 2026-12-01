@@ -19,9 +19,43 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
   never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
   is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
-- **M0 + M1 + M2 DONE + PUSHED. Remote `main` head = `b12d06f`** (M2 feat
-  `0484b64` + survivorship harness `b12d06f`, both on top of `692dd13`). Next
-  session starts clean from here.
+- **M0 + M1 + M2 DONE + PUSHED (remote `main` head = `b12d06f`). M3 DONE (local,
+  pending push — see commit/push step below).** M2 = M2 feat `0484b64` +
+  survivorship harness `b12d06f`, both on top of `692dd13`.
+- **M3 (organismal fitness) — DONE, built BOTH regimes behind `cfg` knobs
+  (default off), data picked the winner.** `OUT.BUD` added (N_OUT 9→**10**;
+  GPU still loads, reads N_OUT dynamically, frozen at M5). What shipped:
+  - **Regime (a) budding / propagule release (`budEnabled`, default off).** New
+    post-loop **step 7c**: a multicellular body releases ONE free disperser when
+    its POOLED (cluster-summed) energy clears `budThreshold` (400) AND members'
+    mean `OUT.BUD` vote clears 0.5. The body collectively funds it — a levy of
+    `budPacket`(50)+`budOverhead`(12) drawn pro-rata by member energy; the
+    daughter leaves as a fresh singleton with `budPacket`, `budOverhead` is
+    DESTROYED (thermodynamic, like `replicateOverhead`). The gate reads the pool,
+    so a cooperative body reproduces where an equally-rich lone cell can't — and
+    M2 sharing is what builds that pool. Conserving: no free energy. Germ cell =
+    highest-energy current member (deterministic). Singletons never bud.
+  - **Regime (b) size-dependent overhead (`sizeOverheadK` default 0 = off,
+    `sizeOverheadExp` 1.5).** In step 6 the metabolic term scales super-linearly
+    with the cell's in-range body size (`kinCount+1`): a big body costs more per
+    cell. Energy DESTROYED (a drain, never a transfer) → a real trade-off, no
+    free ride for size.
+  - **Verified** `verify-m3.mjs` (pure Node): (1) pre-M3 9-output checkpoints
+    pad to N_OUT=10 with neutral BUD; (2) a budding event destroys EXACTLY
+    `budOverhead` and manufactures nothing (energy-isolated step); (3)
+    deterministic at seed 12345; (4) **go/no-go** — vs the both-off control
+    (meanClusterSize ≈1.34 / 36% multicell held across 6500 steps): **budding ON
+    lifts to ≈1.47 / 44% and HOLDS flat across a full season** = bodies
+    out-reproduce singletons without being selected for directly. Size-overhead
+    (b) at flat K=0.15 SUPPRESSES bodies (→28%) — a pure cost; its payoff is the
+    seasonal sharing buffer (M5's experiment), so it's a knob for M5, not a
+    steady-state winner. Do not claim (b) works on its own yet.
+  - **M3 lesson:** the go/no-go bar is "beat the both-off control, sustained,"
+    NOT an absolute meanClusterSize (this engine's baseline body size is ~1.3,
+    not the ~2.0 an old M1 note implied). Budding is a MODEST but clean + stable
+    +8pt lift; don't overclaim a dramatic multicellular takeover — M3 shifts the
+    reproduction economics the right direction, M5 is where scarcity should
+    amplify it.
   - `72e4e3e` = M4 continuous migration (opt-in) + GPU-failure surfacing.
   - `303a4d0` (M0) = spatial neighbor index, `organismId` on every particle,
     `deserializeGenome` pads `Wxh` input columns, stride-5 parts payload,
@@ -111,18 +145,24 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
     expense for the body. So M2 delivered cohesion + coupling + a real survival
     benefit + behavioral coordination — NOT emergent role-splitting. Division of
     labor is squarely M3's job.
-- **NEXT = M3 (shift selection to organismal fitness).** The crux: adhesion +
-  sharing alone still let cheaters win; change the reproduction economics so
-  cooperative bodies out-reproduce greedy singletons via the energy account.
-  Still-open design call (M3 regime): **(a) budding/propagule release** (add
-  `OUT.BUD`, gate on cluster-summed energy, pay a group-split overhead) vs **(b)
-  size-dependent metabolic overhead** (per-cell cost rises gently super-linearly
-  with cluster size, one tunable exponent). RECOMMENDATION stands: build BOTH
-  behind `cfg` knobs (default off) and let the data pick, like `seasonAmp`.
-  Go/no-go: under ≥1 regime, multicell lineage share rises and holds across a
-  full `seasonPeriod` while singletons shrink — i.e. `meanClusterSize` trends up
-  without being selected for directly. Before M3, consider closing the M2
-  survivorship measurement above.
+- **NEXT = M4 ∥ M5** (run in either order; both build on the M3 head).
+  - **M4 — make it legible (renderer + HUD/dashboard polish).** Cluster outlines
+    / membrane bridges in `makeCanvas2DRenderer`; tint or size by cluster size +
+    inferred edge/interior role; HUD lines for organisms / mean+max cluster size
+    / singleton-vs-multicell split / `roleDispersion` so a viewer reads the
+    regime off-screen; `dashboard.html` time-series for `meanClusterSize`. The
+    metrics ALREADY exist in `world.metrics()` (organisms/meanClusterSize/
+    maxClusterSize/multicellShare/roleDispersion) — M4 is surfacing, not new sim.
+  - **M5 — seasonal stress test (the payoff experiment).** Drive `seasonAmp` up
+    and measure: do multicell clusters buffer winter scarcity better than
+    singletons? This is the natural home for M3 **regime (b) size-overhead** —
+    turn on `sizeOverheadK` + high `seasonAmp` and see if sharing's survival
+    buffer finally makes a costed body out-survive nimble singletons across
+    winter. A measurement milestone, not new mechanics; it's the whole effort's
+    go/no-go. Reuse the `verify-m2-survivorship.mjs` external-lifespan pattern.
+  - Then **M6** = GPU parity (port adhesion/neighbor-summaries/sharing/budding
+    into `src/gpu/engine.js`; neighbor lookup on GPU is the hard part) + champions
+    as whole organisms + organism-level migration.
 - **GPU still fails in the user's Brave/Firefox** even after earlier fixes. The
   reason is now shown on-page: load `?engine=gpu` there and read the status line
   (`CPU worker (GPU failed: <reason>)`) / console.warn — grab that string to

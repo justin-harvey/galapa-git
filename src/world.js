@@ -93,6 +93,36 @@ export const DEFAULT_CFG = {
   replicateOverhead: 12, // thermodynamic cost of a split (child amount is evolved)
   maxEnergy: 300, // hard cap: no unbounded banking, so surplus must be spent
 
+  // Organismal fitness (M3). The crux: adhesion + sharing alone still let a
+  // cheater win (hog energy, shed attachment). These two OPTIONAL regimes change
+  // the reproduction economics so a cooperative body can out-reproduce greedy
+  // singletons — still through the energy account, never an imposed score. Both
+  // default OFF (budEnabled false, sizeOverheadK 0) so runs stay comparable; flip
+  // one on (like seasonAmp) and see which lets multicellularity rise and hold.
+  //
+  // Regime (a) — budding / propagule release. A multicellular body releases a
+  // free disperser once its POOLED energy clears budThreshold and its members'
+  // mean BUD vote clears 0.5. The body collectively funds the propagule: a levy
+  // of (budPacket + budOverhead) is drawn across members in proportion to their
+  // energy; the daughter leaves with budPacket, and budOverhead is destroyed (a
+  // thermodynamic split cost, like replicateOverhead). Because the GATE reads the
+  // body's pooled surplus — not one cell's — a cooperative body reproduces where
+  // an equally-rich lone cell can't, and sharing (M2) is what builds that pool.
+  // No free energy: the levy is conserving minus the overhead loss.
+  budEnabled: false,
+  budThreshold: 400, // pooled cluster energy a body needs before it may bud
+  budPacket: 50, // starter energy a propagule leaves with (~startEnergy)
+  budOverhead: 12, // thermodynamic loss of a budding event (matches replicateOverhead)
+
+  // Regime (b) — size-dependent metabolic overhead. Per-cell living cost rises
+  // gently super-linearly with body size, so a big body is only worth it if the
+  // cells pay for themselves (e.g. sharing buffering a lean season). A real
+  // trade-off — a tough pooled body vs nimble cheap singletons — set by one
+  // exponent. The extra cost is energy DESTROYED (a metabolic drain), never a
+  // transfer, so large bodies are never handed anything. K 0 disables it.
+  sizeOverheadK: 0, // scale of the size penalty (0 = off)
+  sizeOverheadExp: 1.5, // >1 makes the per-cell penalty super-linear in body size
+
   // Evolution. mutationRate is the heritable per-genome rate's FLOOR + starting
   // value (the UI slider drives it live); metaMutation is how fast that rate
   // itself drifts across a split; mutationCeil caps it against error catastrophe.
@@ -227,6 +257,7 @@ export class World {
       spent: 0, // cumulative energy paid out (metabolism, movement, writing)
       signal: 0, // M2 juxtacrine contact signal emitted to kin (read next tick)
       _share: 0, // M2 last-tick SHARE fraction (cached for the sharing pass + metric)
+      _bud: 0, // M3 last-tick BUD vote (cached for the organism-level budding pass)
       h: new Float32Array(genome.hidden), // recurrent state, resets at birth
       hNext: new Float32Array(genome.hidden),
     };
@@ -286,6 +317,11 @@ export class World {
       // kin will read next tick. tanh keeps the signal bounded and sign-bearing.
       p._share = sigmoid(out[OUT.SHARE]);
       p.signal = Math.tanh(out[OUT.SIGNAL]);
+      // M3 regime (a): cache the organism-level budding vote; consumed in the
+      // post-loop 7c pass once the whole body's energy is settled. Neutral (0.5)
+      // for a padded pre-M3 genome, so budding never fires until BUD is wired and
+      // budEnabled is on.
+      p._bud = sigmoid(out[OUT.BUD]);
 
       // --- 3. Act: move --------------------------------------------------
       // The controller COMMANDS a thrust; the cell can't apply it instantly.
@@ -371,7 +407,16 @@ export class World {
       }
 
       // --- 6. Pay the cost of living ------------------------------------
-      const cost = cfg.metabolic + cfg.moveCost * (ax * ax + ay * ay);
+      // M3 regime (b): the metabolic term rises super-linearly with the cell's
+      // in-range body size (kinCount+1), so being part of a big body costs more
+      // per cell. This is a destroyed-energy drain (a cost, never a transfer), so
+      // large bodies get no free ride; it only makes size worth paying for when
+      // cooperation (sharing) earns it back. Off when sizeOverheadK is 0.
+      let metabolic = cfg.metabolic;
+      if (cfg.sizeOverheadK > 0 && kinCount > 0) {
+        metabolic *= 1 + cfg.sizeOverheadK * Math.pow(kinCount, cfg.sizeOverheadExp);
+      }
+      const cost = metabolic + cfg.moveCost * (ax * ax + ay * ay);
       p.energy -= cost;
       p.spent += cost;
       if (p.energy > cfg.maxEnergy) p.energy = cfg.maxEnergy;
@@ -444,6 +489,54 @@ export class World {
           const each = (give * (1 - cfg.shareLoss)) / k;
           for (const q of bodyGroup) if (q !== p && q.energy > 0 && inRange(p, q)) q.energy += each;
         }
+      }
+    }
+
+    // --- 7c. Budding: organism-level reproduction (M3 regime a) ----------
+    // After sharing settles the body's energy, a multicellular body may release
+    // a single free disperser. The decision is ORGANISMAL: the gate is the
+    // body's POOLED energy (budThreshold) and its members' mean BUD vote — so a
+    // cooperative body reproduces where an equally-rich lone cell (which has no
+    // pool to read) cannot. The propagule is funded by a levy across the whole
+    // body in proportion to each member's energy; the daughter leaves with
+    // budPacket and budOverhead is destroyed (a thermodynamic split cost). The
+    // levy only ever moves or destroys energy — never creates it — so size buys
+    // a reproduction CHANNEL, not free energy. Singletons are skipped.
+    if (cfg.budEnabled) {
+      for (const [org, group] of this._orgMembers) {
+        if (group.length <= 1) continue;
+        if (this.particles.length + newborns.length >= cfg.maxPop) break;
+        // Current members only: a cell that detached during the loop changed its
+        // organismId and no longer belongs to this body.
+        let clusterE = 0, budSum = 0, k = 0, germ = null;
+        for (const q of group) {
+          if (q.organismId !== org || q.energy <= 0) continue;
+          clusterE += q.energy;
+          budSum += q._bud;
+          k++;
+          if (!germ || q.energy > germ.energy) germ = q; // deterministic germ cell
+        }
+        if (k < 2) continue;
+        const levy = cfg.budPacket + cfg.budOverhead;
+        // Gate: pooled surplus clears the threshold (with enough to pay the levy
+        // and leave every cell alive) and the body collectively votes to bud.
+        if (clusterE <= cfg.budThreshold || clusterE <= levy || budSum / k <= 0.5) continue;
+        // Levy the propagule's cost across the body, pro-rata by energy.
+        for (const q of group) {
+          if (q.organismId !== org || q.energy <= 0) continue;
+          const pay = levy * (q.energy / clusterE);
+          q.energy -= pay;
+          q.spent += pay; // the overhead portion is a real thermodynamic loss
+        }
+        // Release a mutated disperser as a fresh singleton organism + lineage
+        // member, scattered like a normal bud. budOverhead stays destroyed.
+        const childGenome = mutate(germ.genome, this.rng, cfg);
+        const cx = (germ.x + this.rng.gauss(0, 2) + cfg.W) % cfg.W;
+        const cy = (germ.y + this.rng.gauss(0, 2) + cfg.H) % cfg.H;
+        newborns.push(
+          this.makeParticle(childGenome, cx, cy, cfg.budPacket, germ.lineage)
+        );
+        this.births++;
       }
     }
 

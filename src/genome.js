@@ -15,10 +15,19 @@
 // so cooperation is evolved, never free. SIGNAL (M2): a contact signal the cell
 // emits to its bonded kin (read next tick), a juxtacrine channel distinct from
 // the diffusing field — the substrate a body can coordinate roles over.
+// BUD (M3, regime a): an organism-level reproduction vote. When budding is
+// enabled, a multicellular body whose MEMBERS' mean BUD vote clears 0.5 AND
+// whose pooled (cluster-summed) energy clears cfg.budThreshold releases a free
+// disperser, funded by a levy across the whole body (see world.js step 7c). The
+// gate reads the body's pooled surplus, so a cooperative body can reproduce when
+// an equally-energetic lone cell cannot — the organismal-fitness pressure M3
+// adds. The levy is conserving (packet + a thermodynamic overhead), so it is not
+// a free gift. Singletons never bud; it is purely a body-level channel.
 // Padded genomes (pre-feature) start every new output at 0 ⇒ sigmoid 0.5 /
-// tanh 0 ⇒ old behavior (bud, no sharing, silent) until mutation wires them.
-export const OUT = { AX: 0, AY: 1, ABSORB: 2, WRITE: 3, REPLICATE: 4, SPLIT: 5, ADHERE: 6, SHARE: 7, SIGNAL: 8 };
-export const N_OUT = 9;
+// tanh 0 ⇒ old behavior (bud off vote-neutral, no sharing, silent) until
+// mutation wires them.
+export const OUT = { AX: 0, AY: 1, ABSORB: 2, WRITE: 3, REPLICATE: 4, SPLIT: 5, ADHERE: 6, SHARE: 7, SIGNAL: 8, BUD: 9 };
+export const N_OUT = 10;
 
 // Input layout fed to the RNN each tick:
 //   [ field[0..C-1] at the particle's cell, energyNorm, vx, vy,

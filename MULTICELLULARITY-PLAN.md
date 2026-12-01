@@ -207,7 +207,17 @@ Resume block in `BACKLOG.md`.
   system) vs. a separate positional constraint pass. _(M1: applied to velocity
   post-controller as a spring-damper — see BACKLOG.)_
 - **M3 regime:** budding (a) vs size-scaled overhead (b) vs run both and let the
-  data pick (recommended). _(Still open — M3's call, does not block earlier work.)_
+  data pick (recommended). _RESOLVED 2026-11-30 → built BOTH behind `cfg` knobs
+  (default off), and the data picked: **budding (a) is the regime that works.**
+  Measured (`verify-m3.mjs`, seed 12345, 6500 steps past a full season): both-off
+  baseline holds meanClusterSize ≈1.34 / 36% multicell; budding ON lifts it to
+  ≈1.47 / **44%** and HOLDS flat across the whole season — bodies out-reproduce
+  singletons via the pooled-energy gate, exactly the organismal-fitness signal.
+  Size-overhead (b) at a flat `sizeOverheadK` SUPPRESSES bodies (→28%): a pure
+  cost with no payoff in a steady climate. Its payoff is the seasonal sharing
+  buffer, so (b) is expected to earn its keep only under M5's scarcity stress —
+  kept as a knob for that experiment, not a steady-state winner. `N_OUT` 9→**10**
+  (added `OUT.BUD`); GPU still loads (reads `N_OUT` dynamically, frozen at M5)._
 - **Energy sharing gate:** evolvable output vs flat metabolic coupling.
   _RESOLVED 2026-11-30 → evolvable `OUT.SHARE`._ Deviation recorded: the clean
   juxtacrine design also added a dedicated `OUT.SIGNAL` output, so `N_OUT` went
