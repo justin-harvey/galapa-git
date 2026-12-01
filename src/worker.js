@@ -93,6 +93,9 @@ async function sideTasks() {
       lineages: m.lineages,
       dominant_share: m.dominantShare,
       avg_mutation: m.avgMutation,
+      mean_cluster_size: m.meanClusterSize, // M4: avg body size (multicellularity)
+      max_cluster_size: m.maxClusterSize,
+      multicell_share: m.multicellShare,
       seed: world.cfg.seed,
       cfg: world.cfg,
       elites: topGenomes(world, 5),

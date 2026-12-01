@@ -23,6 +23,9 @@ create table if not exists public.checkpoints (
   lineages   integer,               -- M2: surviving lineage diversity
   dominant_share real,              -- M2: living share of the dominant lineage
   avg_mutation real,                -- M2: mean evolved (heritable) mutation rate
+  mean_cluster_size real,           -- M4: mean body size (particles / bodies)
+  max_cluster_size integer,         -- M4: largest body
+  multicell_share real,             -- M4: living share in multicellular bodies
   seed       bigint,
   cfg        jsonb,                 -- world config, so a restore reproduces it
   elites     jsonb       not null,  -- array of serialized genomes
@@ -35,6 +38,10 @@ alter table public.checkpoints add column if not exists efficiency     real;
 alter table public.checkpoints add column if not exists lineages       integer;
 alter table public.checkpoints add column if not exists dominant_share real;
 alter table public.checkpoints add column if not exists avg_mutation   real;
+-- M4: multicellularity observables (idempotent).
+alter table public.checkpoints add column if not exists mean_cluster_size real;
+alter table public.checkpoints add column if not exists max_cluster_size  integer;
+alter table public.checkpoints add column if not exists multicell_share   real;
 
 create index if not exists checkpoints_island_time
   on public.checkpoints (island_id, created_at desc);
@@ -101,6 +108,7 @@ with latest as (
   select distinct on (island_id)
     island_id, tick, population, avg_energy, avg_age,
     births, deaths, efficiency, lineages, dominant_share, avg_mutation,
+    mean_cluster_size, max_cluster_size, multicell_share,
     seed, created_at
   from public.checkpoints
   order by island_id, created_at desc
@@ -116,7 +124,8 @@ span as (
 select
   l.island_id, l.tick, l.population, l.avg_energy, l.avg_age,
   l.births, l.deaths, l.efficiency, l.lineages, l.dominant_share,
-  l.avg_mutation, l.seed,
+  l.avg_mutation, l.mean_cluster_size, l.max_cluster_size, l.multicell_share,
+  l.seed,
   s.first_seen, s.last_seen, s.checkpoints
 from latest l
 join span s using (island_id);

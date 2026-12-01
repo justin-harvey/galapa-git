@@ -154,18 +154,55 @@ dominance over ≥1 `seasonPeriod`.
 
 ---
 
-## M4 — Make it legible (renderer + metrics polish)
+## M4 — Make it legible (renderer + metrics polish) — DONE 2026-11-30
 
-- Cluster outlines / membrane bridges in `makeCanvas2DRenderer`; tint or size by
-  cluster size and inferred role (edge vs interior).
-- HUD: organisms, mean/max cluster size, a singleton-vs-multicell population
-  split, and the role-dispersion metric from M2 — so you can watch the
-  single-celled (size 1) vs multicellular (size > 1) regimes rise and fall
-  across seasons, the same way `avgMutation` tracks seasons today.
-- Dashboard (`dashboard.html`) time-series for `meanClusterSize`.
+Shipped. Legibility only — no sim mechanics touched (guardrail held: the body
+annotation is READ-ONLY on the snapshot, asserted in `verify-m4.mjs` #3).
 
-**Go/no-go:** a viewer can see bodies forming and read the transition off the HUD
-without inspecting state.
+- **Body annotation (`src/bodies.js`, new):** `annotateBodies(frame)` derives,
+  per rendered frame, each cell's `bodySize` (its organism's member count) and a
+  0..1 `role` (interior vs edge, from touching body-mates within ~5 units).
+  Computed main-thread so the frozen stride-5 parts payload is untouched; both
+  renderers read it. Pure/side-effect-free on input → unit-tested in Node.
+- **Canvas-2D renderer:** membrane halo (a soft additive disc under each
+  multicell cell, so neighbors merge into a body outline) + role tint (interior
+  cells get a brighter, larger nucleus; edges + singletons stay pale). Singletons
+  get no halo, so solitary cells still read as solitary.
+- **WebGPU renderer (default path):** parity added — a second instance vertex
+  buffer carries `[bodySize, role]`; the vertex shader scales radius slightly for
+  multicell cells and brightens interior cells (bright core → pale rim). Verified
+  on real Intel Iris Xe via `verify-gpu.mjs` (CPU-default section): renders
+  "WebGPU (intel)", no WGSL/shader/pageerror, HUD shows the M4 fields. The
+  bridges/outlines stay Canvas-2D per the plan; the brief only named that path.
+- **HUD:** added the singleton-vs-multicell **population split** line
+  (`split N single / M multi`) alongside the existing bodies / mean / max /
+  multicell% / role-disp.
+- **Live trends sparkline (`index.html` + `main.js`):** a compact under-HUD
+  time-series of mean body size (cyan line, auto-scaled) + multicell share
+  (violet area) against the seasonal light cycle (warm band), sampled on
+  sim-tick spacing so the window spans ~4 seasons regardless of speed. This is
+  the "watch regimes rise and fall across seasons" view the plan asked for, and
+  it needs no backend (works on both engines via the shared `updateHud`).
+- **Dashboard (`dashboard.html` + `dashboard.js`):** new columns (mean body,
+  multicell%) + a per-island **mean-body-size trend sparkline** (inline SVG) fed
+  by one bulk `checkpoints` fetch per refresh, grouped client-side. New metrics
+  persisted (`worker.js` checkpoint payload) and surfaced in `island_summary`.
+- **Schema (`supabase/schema.sql`):** added `mean_cluster_size`,
+  `max_cluster_size`, `multicell_share` columns (idempotent `add column if not
+  exists`) + the view. **DEPLOY STEP (required):** re-run `schema.sql` on the
+  hosted project. Until then checkpoint saves 400 with a missing-column error —
+  the sim keeps running in-memory and surfaces it in the status line (graceful,
+  same ALTER-then-apply pattern M2 used); champions/migrants tables unaffected.
+
+**Verify:** `node verify-m4.mjs` (pure-Node, ALL PASS) — metrics expose the body
+observables + consistent split; `annotateBodies` marks interior vs edge on
+hand-built bodies and leaves singletons neutral; annotation is byte-identical
+read-only on the snapshot. M2/M3 regressions still green. `verify-gpu.mjs` green
+on real GPU (renderer change compiles + runs, CPU default untouched).
+
+**Go/no-go: MET.** A viewer sees bodies (halo blobs + tethers + bright-core
+tinting) and reads the single↔multicell transition off the HUD split line and
+the live sparkline without inspecting state.
 
 ---
 

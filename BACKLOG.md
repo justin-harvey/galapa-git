@@ -19,9 +19,31 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
   never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
   is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
-- **M0 + M1 + M2 + M3 DONE + PUSHED. Remote `main` head = `c54d1de`** (M3 feat).
-  M2 = `0484b64` + survivorship `b12d06f`; M3 = `c54d1de`, all on top of
-  `692dd13`. Next session starts clean from here; NEXT = M4 ∥ M5 (below).
+- **M0–M4 DONE.** M0–M3 PUSHED (remote `main` head `c54d1de` = M3 feat; M2 =
+  `0484b64` + survivorship `b12d06f`; all on `692dd13`). **M4 (legibility) built
+  locally this session, NOT yet committed/pushed** — see the M4 block below and
+  `MULTICELLULARITY-PLAN.md` (marked DONE). NEXT = **M5 seasonal stress test**
+  (measurement only: turn on `seasonAmp` high + regime (b) `sizeOverheadK`, watch
+  the new sparkline/HUD for cluster buffering in winter), then M6 GPU parity.
+- **M4 (make multicellularity legible) — DONE locally (uncommitted).** Pure
+  legibility, no sim mechanics (guardrail held, asserted read-only). What shipped:
+  - `src/bodies.js` (NEW): `annotateBodies(frame)` → per-cell `bodySize` + 0..1
+    `role` (interior vs edge), main-thread so the frozen stride-5 payload is
+    untouched; both renderers read it. Pure → unit-tested headless.
+  - Canvas-2D: membrane-halo body outlines + interior/edge role tint.
+  - WebGPU (default path): parity via a 2nd `[bodySize,role]` instance buffer +
+    shader tint. **Verified on real Intel Iris Xe** (`verify-gpu.mjs` CPU section:
+    no WGSL/shader error, HUD shows M4 fields). GPU compute engine untouched.
+  - HUD: `split N single / M multi` line. Live under-HUD **sparkline** (mean body
+    size + multicell% vs season) — the "watch it across seasons" view, no backend.
+  - Dashboard: mean-body / multicell% columns + per-island body-size trend
+    sparkline (one bulk checkpoint fetch); metrics now persisted + in
+    `island_summary`.
+  - Schema: 3 new idempotent columns. **DEPLOY STEP: re-run `supabase/schema.sql`
+    on the hosted project** or checkpoint saves 400 (missing `max_cluster_size`);
+    sim still runs in-memory, status line shows the error. Same ALTER pattern M2
+    used; champions/migrants unaffected.
+  - Verify: `node verify-m4.mjs` ALL PASS; M2/M3 regressions green.
 - **M3 (organismal fitness) — DONE + PUSHED (`c54d1de`), built BOTH regimes behind
   `cfg` knobs (default off), data picked the winner.** `OUT.BUD` added (N_OUT
   9→**10**; GPU still loads, reads N_OUT dynamically, frozen at M5). What shipped:

@@ -35,6 +35,31 @@ if (!url || !key) {
     return aggregate(await res.json());
   }
 
+  // M4: per-island mean_cluster_size history for the body-size trend sparkline.
+  // One bulk fetch per refresh, grouped client-side (oldest→newest per island).
+  // Degrades to empty series if the column/table isn't present yet.
+  async function fetchTrends() {
+    try {
+      const res = await fetch(
+        `${base}/checkpoints?select=island_id,created_at,mean_cluster_size` +
+          `&order=created_at.desc&limit=4000`,
+        { headers }
+      );
+      if (!res.ok) return new Map();
+      const by = new Map();
+      for (const r of await res.json()) {
+        if (r.mean_cluster_size == null) continue;
+        let a = by.get(r.island_id);
+        if (!a) { a = []; by.set(r.island_id, a); }
+        a.push(+r.mean_cluster_size);
+      }
+      for (const a of by.values()) a.reverse(); // desc fetch -> oldest first
+      return by;
+    } catch {
+      return new Map();
+    }
+  }
+
   // Collapse raw checkpoints (newest first) into one row per island.
   function aggregate(rows) {
     const by = new Map();
@@ -53,6 +78,9 @@ if (!url || !key) {
           lineages: r.lineages,
           dominant_share: r.dominant_share,
           avg_mutation: r.avg_mutation,
+          mean_cluster_size: r.mean_cluster_size,
+          max_cluster_size: r.max_cluster_size,
+          multicell_share: r.multicell_share,
           last_seen: r.created_at,
           first_seen: r.created_at,
           checkpoints: 0,
@@ -69,8 +97,8 @@ if (!url || !key) {
 
   async function refresh() {
     try {
-      const rows = await fetchSummary();
-      render(rows);
+      const [rows, trends] = await Promise.all([fetchSummary(), fetchTrends()]);
+      render(rows, trends);
       statusEl.textContent = `${rows.length} island${rows.length === 1 ? "" : "s"} · updated ${new Date().toLocaleTimeString()}`;
       statusEl.classList.remove("warn");
     } catch (e) {
@@ -84,13 +112,14 @@ if (!url || !key) {
 }
 
 // --- Rendering -------------------------------------------------------------
-function render(rows) {
+function render(rows, trends) {
   emptyEl.style.display = rows.length ? "none" : "block";
-  tbody.innerHTML = rows.map(rowHtml).join("");
+  tbody.innerHTML = rows.map((r) => rowHtml(r, trends)).join("");
 }
 
-function rowHtml(r) {
+function rowHtml(r, trends) {
   const mine = r.island_id === myIsland;
+  const series = trends && trends.get ? trends.get(r.island_id) : null;
   return (
     `<tr class="${mine ? "mine" : ""}">` +
     `<td class="id">${esc(r.island_id)}${mine ? ' <span class="tag">you</span>' : ""}</td>` +
@@ -104,9 +133,32 @@ function rowHtml(r) {
     `<td class="num">${fmt(r.lineages, 0)}</td>` +
     `<td class="num">${pct(r.dominant_share)}</td>` +
     `<td class="num">${fmt(r.avg_mutation, 3)}</td>` +
+    `<td class="num">${fmt(r.mean_cluster_size, 2)}</td>` +
+    `<td class="num">${pct(r.multicell_share)}</td>` +
+    `<td>${sparkline(series)}</td>` +
     `<td class="num">${duration(r.first_seen, r.last_seen)}</td>` +
     `<td class="num">${ago(r.last_seen)}</td>` +
     `</tr>`
+  );
+}
+
+// Inline SVG sparkline of mean body size over time (M4). Auto-scaled from 1 to
+// the island's observed peak so any rise above the single-cell floor shows.
+function sparkline(series) {
+  if (!series || series.length < 2) return '<span class="dim">—</span>';
+  const W = 90, H = 16;
+  let hi = 1.5;
+  for (const v of series) if (v > hi) hi = v;
+  const last = series.slice(-60); // keep it recent and legible
+  const n = last.length;
+  const x = (i) => ((i / (n - 1)) * (W - 2) + 1).toFixed(1);
+  const y = (v) => (H - 1 - ((Math.max(1, v) - 1) / (hi - 1)) * (H - 2)).toFixed(1);
+  let d = `M${x(0)},${y(last[0])}`;
+  for (let i = 1; i < n; i++) d += ` L${x(i)},${y(last[i])}`;
+  return (
+    `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
+    `<line class="base" x1="1" y1="${H - 1}" x2="${W - 1}" y2="${H - 1}"/>` +
+    `<path d="${d}"/></svg>`
   );
 }
 

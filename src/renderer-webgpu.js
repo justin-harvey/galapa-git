@@ -82,13 +82,16 @@ struct PartVSOut {
 
 @vertex
 fn vpart(@builtin(vertex_index) vi : u32,
-         @location(0) inst : vec4f /* x, y, energy, hue */) -> PartVSOut {
+         @location(0) inst : vec4f /* x, y, energy, hue */,
+         @location(1) aux  : vec2f /* bodySize, role (M4) */) -> PartVSOut {
   var corners = array<vec2f, 4>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0),
                                 vec2f(-1.0, 1.0), vec2f(1.0, 1.0));
   let c  = corners[vi];
   let en = inst.z;
+  let role = aux.y;                      // 0 = edge/singleton, 1 = deep interior
+  let multi = select(1.0, 1.15, aux.x > 1.5); // multicell cells a touch fuller
   // Cell body radius; tighter than the old glow sprite (no big halo now).
-  let rad = clamp(2.0 + en * 0.03, 2.0, 7.0) * 1.6;
+  let rad = clamp(2.0 + en * 0.03, 2.0, 7.0) * 1.6 * multi;
   // Field-space position -> NDC (flip y so row 0 is at the top).
   let ndc = vec2f(inst.x / U.grid.x * 2.0 - 1.0, 1.0 - inst.y / U.grid.y * 2.0);
   let off = c * rad / U.resolution * 2.0;
@@ -96,7 +99,9 @@ fn vpart(@builtin(vertex_index) vi : u32,
   o.pos   = vec4f(ndc + off, 0.0, 1.0);
   o.local = c;
   // Muted, desaturated hue so cells look organic, not neon. Lineage still reads.
-  o.color = hsl2rgb(inst.w, 0.42, 0.58);
+  // Interior body cells render denser/brighter (M4 role tint) so a body shows a
+  // bright core fading to a pale rim — matching the Canvas-2D path.
+  o.color = hsl2rgb(inst.w, 0.42 + role * 0.18, 0.58 + role * 0.1);
   return o;
 }
 
@@ -153,6 +158,14 @@ export async function createWebGPURenderer(canvas) {
             stepMode: "instance",
             attributes: [{ shaderLocation: 0, offset: 0, format: "float32x4" }],
           },
+          {
+            // M4 aux instance stream: [bodySize, role] derived main-thread each
+            // frame (annotateBodies). Separate buffer so the frozen stride-5
+            // parts payload is untouched.
+            arrayStride: 8,
+            stepMode: "instance",
+            attributes: [{ shaderLocation: 1, offset: 0, format: "float32x2" }],
+          },
         ],
       },
       fragment: {
@@ -183,6 +196,7 @@ export async function createWebGPURenderer(canvas) {
     let energyBuf = null, infoBuf = null;
     let fieldBind = null, partBind = null;
     let instBuf = null, instCap = 0;
+    let auxBuf = null, auxCap = 0, auxData = null;
     let lastRes = [0, 0], lastGrid = [0, 0];
 
     function ensureField(W, H) {
@@ -219,6 +233,18 @@ export async function createWebGPURenderer(canvas) {
       });
     }
 
+    // Aux stream holds 2 floats/instance: [bodySize, role]. Grows in lockstep.
+    function ensureAux(n) {
+      if (n * 2 <= auxCap && auxBuf) return;
+      auxCap = Math.max(n * 2, 2500 * 2);
+      auxBuf?.destroy();
+      auxBuf = device.createBuffer({
+        size: auxCap * 4,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      auxData = new Float32Array(auxCap);
+    }
+
     // Particle pass only needs the uniform block; its own bind group layout.
     partBind = device.createBindGroup({
       layout: partPipeline.getBindGroupLayout(0),
@@ -243,6 +269,15 @@ export async function createWebGPURenderer(canvas) {
       if (n > 0) {
         ensureInstances(parts.length);
         device.queue.writeBuffer(instBuf, 0, parts, 0, parts.length);
+        // Interleave the main-thread body annotation into [bodySize, role] pairs.
+        // Falls back to neutral (size 1, role 0) if annotation is absent.
+        ensureAux(n);
+        const bs = frame.bodySize, br = frame.bodyRole;
+        for (let p = 0; p < n; p++) {
+          auxData[p * 2] = bs ? bs[p] : 1;
+          auxData[p * 2 + 1] = br ? br[p] : 0;
+        }
+        device.queue.writeBuffer(auxBuf, 0, auxData, 0, n * 2);
       }
 
       const encoder = device.createCommandEncoder();
@@ -265,6 +300,7 @@ export async function createWebGPURenderer(canvas) {
         pass.setPipeline(partPipeline);
         pass.setBindGroup(0, partBind);
         pass.setVertexBuffer(0, instBuf);
+        pass.setVertexBuffer(1, auxBuf);
         pass.draw(4, n);
       }
 

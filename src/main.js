@@ -13,6 +13,7 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 import { createWebGPURenderer } from "./renderer-webgpu.js";
 import { createGPUEngine } from "./gpu/engine.js";
+import { annotateBodies } from "./bodies.js";
 
 const canvas = document.getElementById("view");
 const hud = document.getElementById("hud");
@@ -89,7 +90,86 @@ function updateHud(metrics) {
     `max&nbsp;size <b>${metrics.maxClusterSize ?? 1}</b> &nbsp; ` +
     `multicell <b>${((metrics.multicellShare ?? 0) * 100).toFixed(0)}%</b> &nbsp; ` +
     `role&nbsp;disp <b>${(metrics.roleDispersion ?? 0).toFixed(3)}</b>`;
+  const share = metrics.multicellShare ?? 0;
+  const pop = metrics.population ?? 0;
+  const multiCells = Math.round(pop * share);
+  hud.innerHTML +=
+    ` &nbsp; split <b>${pop - multiCells}</b>&nbsp;single / <b>${multiCells}</b>&nbsp;multi`;
+  pushTrend(metrics);
+  drawTrends();
 }
+
+// --- Live trends sparkline (M4 legibility) ---------------------------------
+// A compact time-series under the HUD so the single-celled vs multicellular
+// regimes can be watched rising and falling against the seasonal light cycle —
+// the same way avgMutation visibly tracks seasons. Samples on sim-tick spacing
+// (not frame rate) so the window spans a fixed ~4 seasons regardless of speed.
+const trendCanvas = document.getElementById("trends");
+const trendCtx = trendCanvas ? trendCanvas.getContext("2d") : null;
+const TREND_MAX = trendCanvas ? trendCanvas.width : 560; // one sample per px
+const TREND_EVERY = 60; // sim ticks between samples (~4.2 seasons across the width)
+const trend = { body: [], multi: [], season: [] };
+let trendLastTick = -1e9;
+
+function pushTrend(m) {
+  const tick = m.tick ?? 0;
+  if (tick - trendLastTick < TREND_EVERY) return;
+  trendLastTick = tick;
+  trend.body.push(m.meanClusterSize ?? 1);
+  trend.multi.push(m.multicellShare ?? 0);
+  trend.season.push(m.season ?? 1);
+  for (const k of ["body", "multi", "season"])
+    if (trend[k].length > TREND_MAX) trend[k].shift();
+}
+
+function drawTrends() {
+  if (!trendCtx) return;
+  const W = trendCanvas.width, H = trendCanvas.height;
+  trendCtx.clearRect(0, 0, W, H);
+  trendCtx.fillStyle = "#0f131c";
+  trendCtx.fillRect(0, 0, W, H);
+  const n = trend.body.length;
+  if (n < 2) return;
+  const x = (i) => (i / (TREND_MAX - 1)) * W;
+
+  // Season band (warm, faint): light multiplier ~[0.6,1.4] -> height fraction.
+  trendCtx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const s = Math.max(0, Math.min(1, (trend.season[i] - 0.6) / 0.8));
+    const y = H - s * H;
+    i ? trendCtx.lineTo(x(i), y) : trendCtx.moveTo(x(i), y);
+  }
+  trendCtx.lineTo(x(n - 1), H);
+  trendCtx.lineTo(x(0), H);
+  trendCtx.closePath();
+  trendCtx.fillStyle = "rgba(242,178,76,0.08)";
+  trendCtx.fill();
+
+  // Multicell share (violet filled area, 0..1).
+  trendCtx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const y = H - Math.max(0, Math.min(1, trend.multi[i])) * H;
+    i ? trendCtx.lineTo(x(i), y) : trendCtx.moveTo(x(i), y);
+  }
+  trendCtx.lineTo(x(n - 1), H);
+  trendCtx.lineTo(x(0), H);
+  trendCtx.closePath();
+  trendCtx.fillStyle = "rgba(197,156,255,0.16)";
+  trendCtx.fill();
+
+  // Mean body size (cyan line), auto-scaled so a rise is always visible.
+  let hi = 1.5;
+  for (const v of trend.body) if (v > hi) hi = v;
+  trendCtx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const y = H - Math.max(0, Math.min(1, (trend.body[i] - 1) / (hi - 1))) * (H - 2) - 1;
+    i ? trendCtx.lineTo(x(i), y) : trendCtx.moveTo(x(i), y);
+  }
+  trendCtx.strokeStyle = "#8fd6ff";
+  trendCtx.lineWidth = 1.25;
+  trendCtx.stroke();
+}
+
 
 // Download a normalized genome dump as JSON.
 function downloadGenomes({ islandId, tick, cfg, champion, genomes }) {
@@ -227,6 +307,7 @@ function runCpuEngine() {
 
   function render() {
     if (frame && drawFrame) {
+      annotateBodies(frame);
       drawFrame(frame);
       updateHud(frame.metrics);
     }
@@ -263,7 +344,9 @@ function makeCanvas2DRenderer() {
     bufCtx = buf.getContext("2d");
     img = bufCtx.createImageData(W, H);
   }
-  return function render({ W, H, energy, info, parts }) {
+  return function render(frame) {
+    const { W, H, energy, info, parts } = frame;
+    const bodySize = frame.bodySize, bodyRole = frame.bodyRole;
     ensureBuffers(W, H);
     const px = img.data;
     for (let i = 0; i < W * H; i++) {
@@ -283,6 +366,31 @@ function makeCanvas2DRenderer() {
 
     const sx = canvas.width / W;
     const sy = canvas.height / H;
+
+    // Membrane halo (M4): a soft translucent disc under each cell that belongs
+    // to a multicellular body. Neighboring halos merge into one blob, so a body
+    // reads as a bounded piece of tissue (an outline) rather than loose dots.
+    // Singletons get none, so solitary cells still look solitary.
+    if (bodySize) {
+      ctx.globalCompositeOperation = "lighter";
+      for (let i = 0; i < parts.length; i += 5) {
+        const pi = i / 5;
+        if (bodySize[pi] < 2) continue;
+        const en = parts[i + 2];
+        const r = Math.max(2, Math.min(7, 2 + en * 0.03));
+        const hue = parts[i + 3] | 0;
+        const cx = parts[i] * sx, cy = parts[i + 1] * sy;
+        const rad = r * 2.6;
+        const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+        g.addColorStop(0, `hsla(${hue} 45% 55% / 0.1)`);
+        g.addColorStop(1, `hsla(${hue} 45% 55% / 0)`);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = "source-over";
+    }
 
     // Intercellular tethers (M1): group cells by organismId and link members
     // that are close in the field, so a body reads as a connected cluster. Only
@@ -318,13 +426,17 @@ function makeCanvas2DRenderer() {
     // and a faint nucleus. Lineage hue is kept (that's how lineages read) but
     // desaturated so the scene looks like cells under a scope, not a cartoon.
     for (let i = 0; i < parts.length; i += 5) {
+      const pi = i / 5;
       const en = parts[i + 2];
       const r = Math.max(2, Math.min(7, 2 + en * 0.03));
       const hue = parts[i + 3] | 0;
       const cx = parts[i] * sx;
       const cy = parts[i + 1] * sy;
+      // Role (M4): interior body cells read denser/brighter, edge + singleton
+      // cells stay pale — so a body shows a bright core fading to a pale rim.
+      const role = bodyRole ? bodyRole[pi] : 0;
       // cytoplasm
-      ctx.fillStyle = `hsla(${hue} 42% 58% / 0.5)`;
+      ctx.fillStyle = `hsla(${hue} ${42 + role * 14}% ${58 + role * 8}% / 0.5)`;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -332,10 +444,10 @@ function makeCanvas2DRenderer() {
       ctx.lineWidth = Math.max(0.6, r * 0.18);
       ctx.strokeStyle = `hsla(${hue} 48% 44% / 0.85)`;
       ctx.stroke();
-      // nucleus
-      ctx.fillStyle = `hsla(${hue} 38% 40% / 0.55)`;
+      // nucleus (larger + brighter for interior cells)
+      ctx.fillStyle = `hsla(${hue} 38% ${40 + role * 22}% / ${0.55 + role * 0.3})`;
       ctx.beginPath();
-      ctx.arc(cx, cy, r * 0.4, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r * (0.4 + role * 0.22), 0, Math.PI * 2);
       ctx.fill();
     }
   };

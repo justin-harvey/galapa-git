@@ -35,6 +35,18 @@
         text-align: center;
       }
       #hud b { color: #8fd6ff; font-weight: 600; }
+      #trends {
+        border: 1px solid #222838; border-radius: 6px; background: #0f131c;
+        image-rendering: auto; cursor: default; width: 560px; max-width: 100%;
+      }
+      .trendcap {
+        color: #7c88a1; font-size: 10px; display: flex; gap: 14px;
+        justify-content: center; flex-wrap: wrap; margin-top: -4px;
+      }
+      .trendcap i { font-style: normal; }
+      .trendcap i.body { color: #8fd6ff; }
+      .trendcap i.multi { color: #c59cff; }
+      .trendcap i.season { color: #f2b24c; }
       .controls { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; justify-content: center; }
       button {
         background: #1b2132; color: #cdd6e4; border: 1px solid #2c3550;
@@ -68,6 +80,13 @@
     </div>
     <canvas id="view" width="640" height="640"></canvas>
     <div id="hud">booting…</div>
+    <canvas id="trends" width="560" height="54"
+      title="mean body size and multicellular share over time, against the seasonal light cycle"></canvas>
+    <div class="trendcap">
+      <i class="body">— mean body size</i>
+      <i class="multi">▓ multicell share</i>
+      <i class="season">· season (light)</i>
+    </div>
     <div id="status" class="sub">booting…</div>
     <div class="controls">
       <button id="pause">Pause</button>
@@ -93,6 +112,14 @@
       <div class="item">
         <span class="sw" style="background: radial-gradient(circle, hsl(265 48% 70%) 0%, hsl(265 48% 42%) 92%)"></span>
         <span><b>cell</b> = organism · hue = lineage · size = stored energy</span>
+      </div>
+      <div class="item">
+        <span class="sw" style="background: hsla(265 42% 58% / .22); border-color: hsla(265 60% 72% / .55)"></span>
+        <span><b>body</b> = bonded multicell cluster (membrane halo + tethers)</span>
+      </div>
+      <div class="item">
+        <span class="sw" style="background: radial-gradient(circle, hsl(265 55% 72%) 0%, hsl(265 20% 40%) 100%)"></span>
+        <span><b>bright core</b> = interior cell · <b>pale</b> = edge cell (role)</span>
       </div>
       <div class="item">
         <span class="sw sq" style="background: rgb(180,128,18)"></span>

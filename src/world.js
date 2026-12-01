@@ -657,8 +657,11 @@ export class World {
     // Organism-level observables (M1): bodies = distinct organismId groups.
     // meanClusterSize rising above 1 is the revealed signature of cohesion;
     // these are observables of the adhesion rule, not selectors.
-    let maxC = 0, multiCell = 0;
-    for (const c of orgs.values()) { if (c > maxC) maxC = c; if (c > 1) multiCell += c; }
+    let maxC = 0, multiCell = 0, singletonBodies = 0;
+    for (const c of orgs.values()) {
+      if (c > maxC) maxC = c;
+      if (c > 1) multiCell += c; else singletonBodies++;
+    }
     // Role dispersion (M2): within-body spread of the evolved SHARE fraction,
     // RMS-averaged over multicellular bodies. Bodies are clonal, so genomic
     // variance is ~0 by construction — any spread here is BEHAVIORAL, cells in
@@ -695,6 +698,7 @@ export class World {
       organisms: orgs.size, // distinct bodies (singletons + clusters)
       meanClusterSize: this.particles.length / orgs.size, // avg body size
       maxClusterSize: maxC, // largest body
+      singletonBodies, // bodies of size 1 (solitary cells)
       multicellShare: this.particles.length ? multiCell / this.particles.length : 0,
       roleDispersion, // within-body behavioral spread (division-of-labor signal)
     };
