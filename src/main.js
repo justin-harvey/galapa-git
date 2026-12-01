@@ -87,7 +87,8 @@ function updateHud(metrics) {
     `bodies <b>${metrics.organisms ?? metrics.population}</b> &nbsp; ` +
     `mean&nbsp;size <b>${(metrics.meanClusterSize ?? 1).toFixed(2)}</b> &nbsp; ` +
     `max&nbsp;size <b>${metrics.maxClusterSize ?? 1}</b> &nbsp; ` +
-    `multicell <b>${((metrics.multicellShare ?? 0) * 100).toFixed(0)}%</b>`;
+    `multicell <b>${((metrics.multicellShare ?? 0) * 100).toFixed(0)}%</b> &nbsp; ` +
+    `role&nbsp;disp <b>${(metrics.roleDispersion ?? 0).toFixed(3)}</b>`;
 }
 
 // Download a normalized genome dump as JSON.

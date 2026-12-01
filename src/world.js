@@ -72,6 +72,22 @@ export const DEFAULT_CFG = {
   // cancelled per tick, so kin stop flying apart (without it maxSpeed snaps bonds)
   adhereMax: 1.5, // clamp on total adhesion accel applied per cell per tick
 
+  // Coupling (M2 division of labor). Bonded kin now sense one another and can
+  // move energy between them, so an edge "forager" in good light can feed an
+  // interior cell that can't harvest enough alone — the thing that makes a body
+  // worth more than its cells apart. SHARE (evolvable output) sets the fraction
+  // of a cell's energy pushed to in-range body-mates each tick; the transfer is
+  // EXACTLY zero-sum minus shareLoss (a junction cost — energy destroyed, never
+  // created), so no cell can manufacture energy by sharing or hoarding. SIGNAL
+  // (evolvable output) is a short-range contact signal each cell emits to its
+  // kin (read next tick), a juxtacrine channel for coordinating roles, separate
+  // from the diffusing field. Both are selected, not imposed: a padded pre-M2
+  // genome shares nothing and stays silent until mutation wires the new outputs.
+  // Sensing + sharing reuse the M1 _orgMembers body scan, so cost stays low.
+  shareMax: 0.1, // max fraction of a cell's energy shared per tick at full SHARE
+  shareLoss: 0.1, // junction loss: fraction of each transfer destroyed (a cost)
+  kinCountNorm: 8, // normalizer for the bonded-kin-count RNN input
+
   // Reproduction
   replicateThreshold: 100, // surplus needed before a split is even attempted
   replicateOverhead: 12, // thermodynamic cost of a split (child amount is evolved)
@@ -209,6 +225,8 @@ export class World {
       age: 0,
       gained: 0, // cumulative energy absorbed (for the energy-ROI observable)
       spent: 0, // cumulative energy paid out (metabolism, movement, writing)
+      signal: 0, // M2 juxtacrine contact signal emitted to kin (read next tick)
+      _share: 0, // M2 last-tick SHARE fraction (cached for the sharing pass + metric)
       h: new Float32Array(genome.hidden), // recurrent state, resets at birth
       hNext: new Float32Array(genome.hidden),
     };
@@ -227,19 +245,47 @@ export class World {
     for (const p of this.particles) {
       if (p.energy <= 0) continue;
 
-      // --- 1. Sense the local field cell ---------------------------------
+      // --- 1. Sense the local field cell + bonded body -------------------
+      // Summarize in-range body-mates (M2): how many, their mean energy, and
+      // their mean emitted contact SIGNAL from last tick. Zero for a singleton,
+      // so a solitary cell's inputs are identical to pre-M2. Intra-body scan
+      // (bodies are small) rather than a spatial query — same structure the M1
+      // adhesion force walks, reused here before the controller runs.
+      const body = this._orgMembers.get(p.organismId);
+      const bonded = body !== undefined && body.length > 1;
+      let kinCount = 0, kinEnergy = 0, kinSignal = 0;
+      if (bonded) {
+        const range2 = cfg.adhereRange * cfg.adhereRange;
+        for (const q of body) {
+          if (q === p) continue;
+          let dx = q.x - p.x; if (dx > cfg.W / 2) dx -= cfg.W; else if (dx < -cfg.W / 2) dx += cfg.W;
+          let dy = q.y - p.y; if (dy > cfg.H / 2) dy -= cfg.H; else if (dy < -cfg.H / 2) dy += cfg.H;
+          if (dx * dx + dy * dy > range2) continue; // only actually-bonded kin
+          kinCount++; kinEnergy += q.energy; kinSignal += q.signal;
+        }
+        if (kinCount > 0) { kinEnergy /= kinCount; kinSignal /= kinCount; }
+      }
+
       const base = field.cell(p.x, p.y);
       const x = this._x;
       for (let c = 0; c < C; c++) x[c] = field.data[base + c];
       x[C] = p.energy / cfg.replicateThreshold; // energy, normalized
       x[C + 1] = p.vx;
       x[C + 2] = p.vy;
+      x[C + 3] = kinCount / cfg.kinCountNorm; // bonded-kin count (normalized)
+      x[C + 4] = kinEnergy / cfg.replicateThreshold; // mean bonded-kin energy
+      x[C + 5] = kinSignal; // mean bonded-kin contact signal (juxtacrine)
 
       // --- 2. Think ------------------------------------------------------
       const out = forward(p.genome, x, p.h, p.hNext, this._out);
       const tmp = p.h;
       p.h = p.hNext;
       p.hNext = tmp;
+      // Cache this tick's coupling outputs: SHARE fraction (applied in the 7b
+      // sharing pass once every cell's energy is settled) and the contact SIGNAL
+      // kin will read next tick. tanh keeps the signal bounded and sign-bearing.
+      p._share = sigmoid(out[OUT.SHARE]);
+      p.signal = Math.tanh(out[OUT.SIGNAL]);
 
       // --- 3. Act: move --------------------------------------------------
       // The controller COMMANDS a thrust; the cell can't apply it instantly.
@@ -259,8 +305,7 @@ export class World {
       // bonded cell out of range of every body-mate has left the body → it
       // detaches. Iterates the cell's own body (small) rather than a spatial
       // scan, so cost stays low even when most of the population is clustered.
-      const body = this._orgMembers.get(p.organismId);
-      if (body !== undefined && body.length > 1) {
+      if (bonded) {
         let sxx = 0, syy = 0, foundKin = false;
         for (const q of body) {
           if (q === p) continue;
@@ -365,6 +410,40 @@ export class World {
           this.makeParticle(childGenome, cx, cy, give, p.lineage, childOrg)
         );
         this.births++;
+      }
+    }
+
+    // --- 7b. Energy sharing across bonds (M2 coupling) -------------------
+    // Now that every cell has sensed, moved, absorbed and paid metabolism, let
+    // each push its evolved SHARE fraction of its remaining energy to in-range
+    // body-mates. The transfer is EXACTLY zero-sum minus shareLoss — energy is
+    // only ever moved or destroyed, never created — so a body can't out-earn
+    // the field by trading internally; the only win is letting a cell that
+    // harvested well subsidize one that couldn't. Intra-body, so most of the
+    // population (singletons) is skipped. Transfers apply in iteration order;
+    // deterministic, and each individual transfer conserves. Shared-in energy is
+    // NOT booked as `gained` (that observable tracks environmental harvest only),
+    // and a recipient driven over maxEnergy is capped by the standard banking
+    // rule on its next tick, exactly like an over-successful solo absorber.
+    if (cfg.shareMax > 0) {
+      const range2 = cfg.adhereRange * cfg.adhereRange;
+      const inRange = (a, b) => {
+        let dx = b.x - a.x; if (dx > cfg.W / 2) dx -= cfg.W; else if (dx < -cfg.W / 2) dx += cfg.W;
+        let dy = b.y - a.y; if (dy > cfg.H / 2) dy -= cfg.H; else if (dy < -cfg.H / 2) dy += cfg.H;
+        return dx * dx + dy * dy <= range2;
+      };
+      for (const bodyGroup of this._orgMembers.values()) {
+        if (bodyGroup.length <= 1) continue;
+        for (const p of bodyGroup) {
+          if (p.energy <= 0 || p._share <= 0) continue;
+          let k = 0;
+          for (const q of bodyGroup) if (q !== p && q.energy > 0 && inRange(p, q)) k++;
+          if (k === 0) continue;
+          const give = cfg.shareMax * p._share * p.energy;
+          p.energy -= give;
+          const each = (give * (1 - cfg.shareLoss)) / k;
+          for (const q of bodyGroup) if (q !== p && q.energy > 0 && inRange(p, q)) q.energy += each;
+        }
       }
     }
 
@@ -487,6 +566,27 @@ export class World {
     // these are observables of the adhesion rule, not selectors.
     let maxC = 0, multiCell = 0;
     for (const c of orgs.values()) { if (c > maxC) maxC = c; if (c > 1) multiCell += c; }
+    // Role dispersion (M2): within-body spread of the evolved SHARE fraction,
+    // RMS-averaged over multicellular bodies. Bodies are clonal, so genomic
+    // variance is ~0 by construction — any spread here is BEHAVIORAL, cells in
+    // the same body acting differently (givers vs keepers) because their local
+    // inputs (edge vs interior position, kin energy/signal) differ. >0 is the
+    // emergent-division-of-labor signal. An observable of the coupling rule,
+    // never a selector.
+    const shareByOrg = new Map();
+    for (const p of this.particles) {
+      let a = shareByOrg.get(p.organismId);
+      if (!a) { a = []; shareByOrg.set(p.organismId, a); }
+      a.push(p._share || 0);
+    }
+    let rdSum = 0, rdN = 0;
+    for (const a of shareByOrg.values()) {
+      if (a.length < 2) continue;
+      let m = 0; for (const v of a) m += v; m /= a.length;
+      let s = 0; for (const v of a) { const d = v - m; s += d * d; } s /= a.length;
+      rdSum += s; rdN++;
+    }
+    const roleDispersion = rdN ? Math.sqrt(rdSum / rdN) : 0;
     return {
       tick: this.tick,
       population: this.particles.length,
@@ -503,6 +603,7 @@ export class World {
       meanClusterSize: this.particles.length / orgs.size, // avg body size
       maxClusterSize: maxC, // largest body
       multicellShare: this.particles.length ? multiCell / this.particles.length : 0,
+      roleDispersion, // within-body behavioral spread (division-of-labor signal)
     };
   }
 }

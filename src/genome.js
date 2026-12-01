@@ -10,14 +10,25 @@
 // decides it, so brood size / investment is evolved, not an experimenter knob.
 // ADHERE (M1): at replication, >0.5 keeps the daughter bound to the parent's
 // body (shared organismId, spring-held); ≤0.5 buds it off as a free disperser.
-// Padded genomes (pre-ADHERE) start at 0 ⇒ sigmoid 0.5 ⇒ bud = old behavior.
-export const OUT = { AX: 0, AY: 1, ABSORB: 2, WRITE: 3, REPLICATE: 4, SPLIT: 5, ADHERE: 6 };
-export const N_OUT = 7;
+// SHARE (M2): fraction of the cell's energy pushed to in-range body-mates each
+// tick (scaled by cfg.shareMax); the transfer is zero-sum minus a junction loss,
+// so cooperation is evolved, never free. SIGNAL (M2): a contact signal the cell
+// emits to its bonded kin (read next tick), a juxtacrine channel distinct from
+// the diffusing field — the substrate a body can coordinate roles over.
+// Padded genomes (pre-feature) start every new output at 0 ⇒ sigmoid 0.5 /
+// tanh 0 ⇒ old behavior (bud, no sharing, silent) until mutation wires them.
+export const OUT = { AX: 0, AY: 1, ABSORB: 2, WRITE: 3, REPLICATE: 4, SPLIT: 5, ADHERE: 6, SHARE: 7, SIGNAL: 8 };
+export const N_OUT = 9;
 
 // Input layout fed to the RNN each tick:
-//   [ field[0..C-1] at the particle's cell, energyNorm, vx, vy ]
+//   [ field[0..C-1] at the particle's cell, energyNorm, vx, vy,
+//     bondedKinCount(norm), meanBondedKinEnergy(norm), meanBondedKinSignal ]
+// The last three (M2) are zero for a singleton, so a solitary cell's inputs are
+// unchanged from pre-M2; old narrower genomes load with zero weights on these
+// columns via deserializeGenome's input padding, ignoring them until mutation
+// discovers the wiring.
 export function inputSize(channels) {
-  return channels + 3;
+  return channels + 6;
 }
 
 export function randomGenome(rng, cfg) {

@@ -19,8 +19,8 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
   never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
   is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
-- **M0 + M1 DONE + PUSHED. Remote `main` head = `692dd13`** (3 commits beyond the
-  old `4d8e08d`). Next session starts clean from here.
+- **M0 + M1 + M2 DONE. M0/M1 PUSHED (remote `main` head = `692dd13`); M2 committed
+  LOCALLY, not yet pushed** (needs Justin's inline PAT — see push recipe below).
   - `72e4e3e` = M4 continuous migration (opt-in) + GPU-failure surfacing.
   - `303a4d0` (M0) = spatial neighbor index, `organismId` on every particle,
     `deserializeGenome` pads `Wxh` input columns, stride-5 parts payload,
@@ -52,28 +52,58 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   git -c http.extraheader="Authorization: Basic $AUTH" \
       push https://github.com/justin-harvey/galapa-git.git main
   ```
-- **NEXT = M2 (coupling & division of labor).** Concrete build order:
-  1. Widen `inputSize(channels)` in `genome.js` by a fixed +3: bonded-kin count
-     (normalized), mean bonded-kin energy (normalized), and one juxtacrine signal
-     (a scalar passed between bonded cells). The M0 two-sided `deserializeGenome`
-     padding already loads old narrower genomes into the wider input — verify an
-     old checkpoint restores after the bump (same test used in M0/M1).
-  2. Compute those summaries in `world.js step()` from `_orgMembers` (reuse the
-     3b adhesion scan — it already iterates body-mates with distances) and load
-     them into the RNN input vector `this._x` after the field-cell channels.
-  3. Energy sharing across bonds: small, CAPPED, zero-sum minus a small junction
-     loss (a cost, never a gain — conservation is the invariant). **Decision to
-     make first: sharing gate = evolvable output vs flat metabolic coupling.**
-     RECOMMEND an evolvable `OUT.SHARE` output (N_OUT 7→8; GPU stays consistent,
-     it over-allocates 8 output slots and ignores extras) so sharing is selected,
-     not imposed — keeps the intrinsic-selection discipline. Watch for parasite
-     collapse; if it dominates that's M3's reproduction fix, not a sharing nerf.
-  4. Add a role-dispersion / within-body behavior-variance observable to
-     `metrics()` so emergent specialization is measurable (go/no-go: variance
-     inside multi-cell bodies > population baseline; bonded clusters outlive
-     matched singletons). Verify headless like M1.
-  - Remaining open calls (M3 regime: budding vs size-scaled overhead) stay open
-    until M3; they don't block M2.
+- **M2 (coupling & division of labor) commit** — what shipped:
+  - `genome.js`: `OUT.SHARE`=7 + `OUT.SIGNAL`=8 (N_OUT 7→**9**); `inputSize`
+    channels+3 → channels+6. Deviation from the old plan note: the juxtacrine
+    signal got its OWN output (`SIGNAL`) rather than reusing one, so the count is
+    7→9 not 7→8. The stale "GPU over-allocates 8 slots" worry was wrong —
+    `gpu/engine.js` reads `N_OUT`/`inputSize` dynamically (`O = N_OUT`, line 77),
+    so the frozen single-cell GPU path still loads at any width.
+  - `world.js` step(): before the controller runs, a pre-think scan over the
+    cell's `_orgMembers` body summarizes in-range (adhereRange) bonded kin →
+    3 new RNN inputs `x[C+3..C+5]` = kin count (norm /kinCountNorm=8), mean kin
+    energy (norm), mean kin SIGNAL from last tick. Zero for singletons, so
+    solitary input is identical to pre-M2. After forward, cache
+    `p._share=sigmoid(out[SHARE])` and `p.signal=tanh(out[SIGNAL])`.
+  - **Energy sharing pass (step 7b)**, after the main loop, before reap: each
+    bonded cell pushes `shareMax(0.1)·_share·energy` to its in-range body-mates,
+    split equally, each recipient credited `×(1-shareLoss[0.1])`. EXACTLY
+    zero-sum minus the junction loss — energy only moved or destroyed, never
+    created (the conservation invariant). Shared-in energy is NOT booked as
+    `gained` (ROI tracks environmental harvest only); over-cap recipients clamp
+    next tick via the standard banking rule. Config: `shareMax`, `shareLoss`,
+    `kinCountNorm` in DEFAULT_CFG. Singletons skipped.
+  - `metrics()`: `roleDispersion` = RMS over multicell bodies of within-body
+    stddev of `_share`. Bodies are CLONAL so genomic variance ≈0 — any spread is
+    BEHAVIORAL (givers vs keepers from differing local inputs), the emergent
+    division-of-labor signal. Surfaced in `main.js` HUD ("role disp").
+  - **Verified** headless CPU via `verify-m2.mjs` (pure Node, imports World
+    directly — no browser): old pre-M2 checkpoint restores (pads to N_OUT=9 /
+    input 14, new biases 0); sharing never increases total energy; runs
+    deterministic at seed 12345; and over 3000 steps at seed 12345 → pop 2500,
+    ~46% multicell, max body 79, roleDispersion ~0.03–0.05 (peak 0.053), ROI ~4×.
+    Perf 26.6 ms/step vs M1's 22.8 (~16% from the kin-summary + sharing scans —
+    additive, NOT a cliff; bodies are small so the extra body-walks are cheap).
+- **M2 go/no-go — PARTIAL.** `roleDispersion > 0` ✅ and multicell persists ✅,
+  but the plan's second clause ("bonded clusters outlive matched singletons") is
+  NOT yet measured — verify-m2 only asserts dispersion + persistence. That
+  survivorship comparison and the chemGain/behavior-variance cut are the honest
+  remaining M2 verification; worth a dedicated harness before leaning on M2's
+  result. (Also: role dispersion is modest and roughly flat across seasons, as
+  expected — M2 makes bodies *viable*, M3's reproduction change is what should
+  make them *win*.)
+- **NEXT = M3 (shift selection to organismal fitness).** The crux: adhesion +
+  sharing alone still let cheaters win; change the reproduction economics so
+  cooperative bodies out-reproduce greedy singletons via the energy account.
+  Still-open design call (M3 regime): **(a) budding/propagule release** (add
+  `OUT.BUD`, gate on cluster-summed energy, pay a group-split overhead) vs **(b)
+  size-dependent metabolic overhead** (per-cell cost rises gently super-linearly
+  with cluster size, one tunable exponent). RECOMMENDATION stands: build BOTH
+  behind `cfg` knobs (default off) and let the data pick, like `seasonAmp`.
+  Go/no-go: under ≥1 regime, multicell lineage share rises and holds across a
+  full `seasonPeriod` while singletons shrink — i.e. `meanClusterSize` trends up
+  without being selected for directly. Before M3, consider closing the M2
+  survivorship measurement above.
 - **GPU still fails in the user's Brave/Firefox** even after earlier fixes. The
   reason is now shown on-page: load `?engine=gpu` there and read the status line
   (`CPU worker (GPU failed: <reason>)`) / console.warn — grab that string to

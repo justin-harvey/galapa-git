@@ -204,7 +204,14 @@ Resume block in `BACKLOG.md`.
 ## Open calls for Justin
 
 - **Adhesion force home:** fold into `ax/ay` pre-inertia (recommended, one motion
-  system) vs. a separate positional constraint pass.
+  system) vs. a separate positional constraint pass. _(M1: applied to velocity
+  post-controller as a spring-damper — see BACKLOG.)_
 - **M3 regime:** budding (a) vs size-scaled overhead (b) vs run both and let the
-  data pick (recommended).
+  data pick (recommended). _(Still open — M3's call, does not block earlier work.)_
 - **Energy sharing gate:** evolvable output vs flat metabolic coupling.
+  _RESOLVED 2026-11-30 → evolvable `OUT.SHARE`._ Deviation recorded: the clean
+  juxtacrine design also added a dedicated `OUT.SIGNAL` output, so `N_OUT` went
+  7→**9** (not the BACKLOG's anticipated 7→8, which only counted SHARE). Safe —
+  `gpu/engine.js` reads `N_OUT`/`inputSize` dynamically (not hardcoded to 8), so
+  the frozen single-cell GPU path still loads; the stale "over-allocates 8 slots"
+  BACKLOG note was wrong. `inputSize` went channels+3 → channels+6.
