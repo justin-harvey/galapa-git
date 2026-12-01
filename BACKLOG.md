@@ -19,7 +19,8 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
   never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
   is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
-- **M0 + M1 DONE (local, UNPUSHED), 3 commits on top of pushed `4d8e08d`:**
+- **M0 + M1 DONE + PUSHED. Remote `main` head = `692dd13`** (3 commits beyond the
+  old `4d8e08d`). Next session starts clean from here.
   - `72e4e3e` = M4 continuous migration (opt-in) + GPU-failure surfacing.
   - `303a4d0` (M0) = spatial neighbor index, `organismId` on every particle,
     `deserializeGenome` pads `Wxh` input columns, stride-5 parts payload,
@@ -44,19 +45,35 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   "costs nothing" guardrail and keeping singletons identical. Tethers are
   canvas-renderer only; WebGPU tether lines are deferred to M4 (clusters are
   still visible as physically-tight groups + the HUD `meanClusterSize`).
-- **PUSH still needed** (I don't hold a PAT). Header-form recipe (plain
-  inline-token URL FAILS on GitHub's redirect):
+- **Push recipe** (plain inline-token URL FAILS on GitHub's redirect; token
+  used inline per-push, never persisted — see [[feedback-github-token-handling]]):
   ```
   AUTH=$(printf 'x-access-token:<PAT>' | base64 -w0)
   git -c http.extraheader="Authorization: Basic $AUTH" \
       push https://github.com/justin-harvey/galapa-git.git main
   ```
-- **NEXT = M2 (coupling & division of labor):** extend `inputSize` with
-  attached-kin summaries (bonded count, mean neighbor energy, a juxtacrine
-  signal) computed from `_orgMembers`; lossy/capped energy sharing across bonds;
-  watch for emergent specialization. The M0 `Wxh` padding already lets the wider
-  input load old genomes. Open calls at the bottom of the plan (M3 regime,
-  sharing gate) — pick the sharing gate before building M2.
+- **NEXT = M2 (coupling & division of labor).** Concrete build order:
+  1. Widen `inputSize(channels)` in `genome.js` by a fixed +3: bonded-kin count
+     (normalized), mean bonded-kin energy (normalized), and one juxtacrine signal
+     (a scalar passed between bonded cells). The M0 two-sided `deserializeGenome`
+     padding already loads old narrower genomes into the wider input — verify an
+     old checkpoint restores after the bump (same test used in M0/M1).
+  2. Compute those summaries in `world.js step()` from `_orgMembers` (reuse the
+     3b adhesion scan — it already iterates body-mates with distances) and load
+     them into the RNN input vector `this._x` after the field-cell channels.
+  3. Energy sharing across bonds: small, CAPPED, zero-sum minus a small junction
+     loss (a cost, never a gain — conservation is the invariant). **Decision to
+     make first: sharing gate = evolvable output vs flat metabolic coupling.**
+     RECOMMEND an evolvable `OUT.SHARE` output (N_OUT 7→8; GPU stays consistent,
+     it over-allocates 8 output slots and ignores extras) so sharing is selected,
+     not imposed — keeps the intrinsic-selection discipline. Watch for parasite
+     collapse; if it dominates that's M3's reproduction fix, not a sharing nerf.
+  4. Add a role-dispersion / within-body behavior-variance observable to
+     `metrics()` so emergent specialization is measurable (go/no-go: variance
+     inside multi-cell bodies > population baseline; bonded clusters outlive
+     matched singletons). Verify headless like M1.
+  - Remaining open calls (M3 regime: budding vs size-scaled overhead) stay open
+    until M3; they don't block M2.
 - **GPU still fails in the user's Brave/Firefox** even after earlier fixes. The
   reason is now shown on-page: load `?engine=gpu` there and read the status line
   (`CPU worker (GPU failed: <reason>)`) / console.warn — grab that string to
