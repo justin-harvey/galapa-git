@@ -1,6 +1,6 @@
 # Field Sim — Backlog & Handoff
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-01_
 
 Galápagos-style artificial-life sim: continuous particles over a discrete
 multi-channel field, per-particle heritable RNN + chemistry, energy economy,
@@ -19,13 +19,31 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
   Intrinsic-selection discipline preserved: every mechanic is a cost/capability,
   never an imposed fitness bonus. CPU engine is the reference; GPU (`src/gpu/`)
   is FROZEN at the single-cell model through M5 (see banner in `gpu/engine.js`).
-- **M0–M4 DONE.** M0–M3 PUSHED (remote `main` head `c54d1de` = M3 feat; M2 =
-  `0484b64` + survivorship `b12d06f`; all on `692dd13`). **M4 (legibility) built
-  locally this session, NOT yet committed/pushed** — see the M4 block below and
-  `MULTICELLULARITY-PLAN.md` (marked DONE). **PUSHED: remote `main` head
-  `f10d40f`.** NEXT = **M5 seasonal stress test**
-  (measurement only: turn on `seasonAmp` high + regime (b) `sizeOverheadK`, watch
-  the new sparkline/HUD for cluster buffering in winter), then M6 GPU parity.
+- **M0–M5 DONE.** M0–M4 PUSHED (M4 = `f10d40f`). **M5 (seasonal stress test)
+  DONE 2026-12-01 — verdict NEGATIVE, see below.** Extinction guard + `REGIMES`
+  presets PUSHED (`fa425d7`); `verify-m5.mjs` + plan/backlog updates pending
+  commit this session. NEXT = **either** the WebGPU-renderer parity pass
+  (bridges + halo + bilinear field smoothing, bring GPU view up to the Canvas-2D
+  path — ruleset-clean, payload-safe via the M4 aux-buffer pattern), **or** M6
+  GPU-compute parity. NOTE: the real scientific next step (M7) is engine changes
+  to retest the buffering hypothesis — soft density regulation + energy storage;
+  see `MULTICELLULARITY-PLAN.md` M5.
+- **M5 (seasonal stress test / payoff experiment) — DONE, go/no-go NEGATIVE.**
+  `verify-m5.mjs` (seed 12345, ALL PASS). The winter-buffering hypothesis is
+  **NOT SUPPORTED**: multicellularity tracks per-capita SURPLUS, not scarcity.
+  Matched dishes (budding regime, deep seasons `seasonAmp 0.8`, same `maxPop`,
+  differ only in light): abundant light → **27%** of cells in bodies (mean
+  cluster 1.25); lean light → **0%** (all singletons). Key structural finding:
+  this engine has **no stable sub-cap equilibrium** — population either pegs at
+  `maxPop` or boom-busts toward extinction (survived only in a razor `src≈0.12`
+  band, pop min 6–11), and it **lags light ~¼ cycle**, so a within-run
+  winter/summer survivorship split is noise. The M2 sharing buffer is too
+  lossy/weak to make a body pay under want. Honest result recorded, NOT forced to
+  a pass. Discipline held: light/seasons are supply/cost, nothing scores an
+  organism. Full writeup + the M7 path (soft density regulation + energy storage
+  needed to test the hypothesis fairly) in `MULTICELLULARITY-PLAN.md` M5.
+- **M5 throwaway:** `diag-scarcity.mjs` (the carrying-capacity/scarcity sweeps)
+  was deleted after it did its job; its conclusions live in the M5 writeup.
 - **M4 (make multicellularity legible) — DONE + PUSHED (`f10d40f`).** Pure
   legibility, no sim mechanics (guardrail held, asserted read-only). What shipped:
   - `src/bodies.js` (NEW): `annotateBodies(frame)` → per-cell `bodySize` + 0..1

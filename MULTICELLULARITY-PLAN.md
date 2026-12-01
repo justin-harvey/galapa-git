@@ -206,13 +206,49 @@ the live sparkline without inspecting state.
 
 ---
 
-## M5 — Seasonal stress test (the payoff experiment)
+## M5 — Seasonal stress test (the payoff experiment) — DONE 2026-12-01. Verdict: NOT SUPPORTED.
 
-With M1–M4 in place, run the actual hypothesis: do multicellular clusters buffer
-winter scarcity better than solitary cells? Drive `seasonAmp` up, compare
-cluster-size distribution and survivorship in summer vs winter across many
-seasons. This is a *measurement* milestone, not new mechanics — it's the go/no-go
-for the whole effort.
+The hypothesis: do multicellular clusters buffer winter scarcity better than
+solitary cells? Measurement only, no new mechanics — the go/no-go for the whole
+effort. Harness = `verify-m5.mjs` (pure Node, seed 12345). **The answer is NO,**
+and the honest negative result is the milestone. Two robust, lag-independent
+findings drove it:
+
+1. **No stable sub-cap equilibrium exists in this engine.** Carrying capacity is
+   a cliff: the population either saturates at `maxPop` (abundance) or boom-busts
+   toward extinction — it never gently floats below cap and *tracks* the light.
+   A fine `sourceStrength` sweep found only a razor band (`src≈0.12`) that
+   "survives," and only via violent boom-bust (pop min **6–11**, max = cap) at
+   ~1% multicellularity; `src≥0.15` pegs at cap, `src≤0.13` goes extinct. So the
+   "population survives winter at a reduced, selection-pressured level" regime the
+   hypothesis requires simply doesn't occur. Population also **lags light by ~¼
+   cycle**, so an instantaneous winter-vs-summer phase split is noise (early runs
+   even showed winterPop > summerPop) — abandoned for a lag-free surplus contrast.
+
+2. **Multicellularity tracks per-capita SURPLUS, not scarcity.** Matched dishes
+   (same budding regime, same deep seasons `seasonAmp 0.8`, same `maxPop`, differ
+   only in light): abundant light (`src 0.35`) sustains **27%** of cells in bodies
+   (mean cluster 1.25); lean light (`src 0.12`) collapses to **0%** (mean cluster
+   1.00, all singletons). Bodies are *least* present exactly when winter buffering
+   would matter most. The M2 sharing buffer is too lossy/weak to make a body pay
+   for itself under want — so scarcity suppresses cohesion rather than rewarding it.
+
+**Verify:** `node verify-m5.mjs` (ALL PASS) — asserts determinism, both dishes
+survive, abundant sustains bodies (>15%), lean suppresses them by a clear margin
+(0% << 27%) with smaller mean body size, and a computed verdict line that can
+never drift from the data. Nothing scores an organism (constraint 1 held): light
+level and seasons are supply/cost in the energy account; we only observe what it
+selects.
+
+**Go/no-go: NOT MET (and that is the finding).** The current mechanic set does
+not produce scarcity-buffering multicellularity. To test the hypothesis fairly a
+future milestone (call it M7) would need ENGINE changes, not measurement: (a) a
+**soft density regulation** (e.g. crowding-dependent metabolic or birth cost) so
+a stable population can float below cap and genuinely track seasons; and (b) real
+**energy storage / specialization** (a storer cell banking summer surplus to feed
+kin through winter) so a body can actually out-buffer a singleton. Both are new
+capabilities/costs, never fitness bonuses — same discipline as M1–M3. Until then,
+M5's recorded answer stands: here, multicellularity is a phenomenon of plenty.
 
 ---
 
