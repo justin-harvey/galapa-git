@@ -133,6 +133,24 @@ export const DEFAULT_CFG = {
   seed: 12345,
 };
 
+// Named regime presets (M5). ONE source of truth shared by the UI selector
+// (index.html / main.js) and the headless experiment harness (verify-m5.mjs),
+// so a dish you run in the browser and a run you verify on the CLI are the same
+// experiment. Each is a cfg OVERLAY on DEFAULT_CFG — only the regime knobs, never
+// a fitness term (ruleset constraint 1). `stress` is the M5 payoff config: the
+// M3-winning budding regime + the size tax that M3 found is a pure cost in a calm
+// climate, now under deep seasons (seasonAmp 0.8) where bodies should buffer
+// winter scarcity and finally earn that tax back.
+export const REGIMES = {
+  baseline: { label: "Baseline (both off)", cfg: {} },
+  budding: { label: "Budding (regime a)", cfg: { budEnabled: true } },
+  sizeTax: { label: "Size tax (regime b)", cfg: { sizeOverheadK: 0.15 } },
+  stress: {
+    label: "Stress (both + deep seasons)",
+    cfg: { budEnabled: true, sizeOverheadK: 0.15, seasonAmp: 0.8 },
+  },
+};
+
 export class World {
   constructor(cfg = {}) {
     this.cfg = { ...DEFAULT_CFG, ...cfg };
@@ -696,7 +714,7 @@ export class World {
       avgMutation: mutSum / n, // evolved mutation rate — watch it track seasons
       season: this.field.seasonFactor(), // current light multiplier
       organisms: orgs.size, // distinct bodies (singletons + clusters)
-      meanClusterSize: this.particles.length / orgs.size, // avg body size
+      meanClusterSize: this.particles.length / (orgs.size || 1), // avg body size (guard extinction 0/0)
       maxClusterSize: maxC, // largest body
       singletonBodies, // bodies of size 1 (solitary cells)
       multicellShare: this.particles.length ? multiCell / this.particles.length : 0,
