@@ -22,10 +22,11 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
 - **M0–M4 DONE.** M0–M3 PUSHED (remote `main` head `c54d1de` = M3 feat; M2 =
   `0484b64` + survivorship `b12d06f`; all on `692dd13`). **M4 (legibility) built
   locally this session, NOT yet committed/pushed** — see the M4 block below and
-  `MULTICELLULARITY-PLAN.md` (marked DONE). NEXT = **M5 seasonal stress test**
+  `MULTICELLULARITY-PLAN.md` (marked DONE). **PUSHED: remote `main` head
+  `f10d40f`.** NEXT = **M5 seasonal stress test**
   (measurement only: turn on `seasonAmp` high + regime (b) `sizeOverheadK`, watch
   the new sparkline/HUD for cluster buffering in winter), then M6 GPU parity.
-- **M4 (make multicellularity legible) — DONE locally (uncommitted).** Pure
+- **M4 (make multicellularity legible) — DONE + PUSHED (`f10d40f`).** Pure
   legibility, no sim mechanics (guardrail held, asserted read-only). What shipped:
   - `src/bodies.js` (NEW): `annotateBodies(frame)` → per-cell `bodySize` + 0..1
     `role` (interior vs edge), main-thread so the frozen stride-5 payload is
@@ -43,7 +44,7 @@ on-device GPU fixes landed 2026-11-30). Not yet deployed to Netlify.
     on the hosted project** or checkpoint saves 400 (missing `max_cluster_size`);
     sim still runs in-memory, status line shows the error. Same ALTER pattern M2
     used; champions/migrants unaffected.
-  - Verify: `node verify-m4.mjs` ALL PASS; M2/M3 regressions green.
+  - Verify: `node verify-m4.mjs` ALL PASS; M2/M3 regressions green. PUSHED `f10d40f`.
 - **M3 (organismal fitness) — DONE + PUSHED (`c54d1de`), built BOTH regimes behind
   `cfg` knobs (default off), data picked the winner.** `OUT.BUD` added (N_OUT
   9→**10**; GPU still loads, reads N_OUT dynamically, frozen at M5). What shipped:

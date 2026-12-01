@@ -154,7 +154,7 @@ dominance over ≥1 `seasonPeriod`.
 
 ---
 
-## M4 — Make it legible (renderer + metrics polish) — DONE 2026-11-30
+## M4 — Make it legible (renderer + metrics polish) — DONE + PUSHED 2026-11-30 (`f10d40f`)
 
 Shipped. Legibility only — no sim mechanics touched (guardrail held: the body
 annotation is READ-ONLY on the snapshot, asserted in `verify-m4.mjs` #3).
